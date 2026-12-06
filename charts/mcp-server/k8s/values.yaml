@@ -1,0 +1,50 @@
+replicaCount: 1
+
+image:
+  repository: kubernetes-mcp-server
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  automount: true
+
+service:
+  type: ClusterIP
+  port: 8000
+
+# Workload permissions are restricted to the Helm release namespace.
+rbac:
+  create: true
+  storageClassReader: true
+  # Namespace listing is cluster-scoped; enable only if list_namespaces is needed.
+  namespaceReader: false
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
