@@ -36,8 +36,6 @@ spec:
               value: {{ .Values.groq.model | quote }}
             - name: MCP_SERVER_URL
               value: {{ .Values.mcp.url | quote }}
-            - name: MAX_TOOL_ROUNDS
-              value: {{ .Values.agent.maxToolRounds | quote }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           volumeMounts:
