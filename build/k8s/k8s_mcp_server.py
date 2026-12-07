@@ -83,6 +83,32 @@ def get_pod_logs(
 
 
 @mcp.tool()
+def get_pod_events(namespace: str, pod_name: str) -> list[dict]:
+    """Get recent Kubernetes events for a pod. Use to diagnose pods that are not Running, especially scheduling, image-pull, and volume-mount problems."""
+    result = core_v1.list_namespaced_event(
+        namespace=namespace,
+        field_selector=f"involvedObject.kind=Pod,involvedObject.name={pod_name}",
+    )
+    events = []
+    for event in result.items:
+        timestamp = (
+            event.event_time
+            or event.last_timestamp
+            or event.first_timestamp
+            or event.metadata.creation_timestamp
+        )
+        events.append({
+            "type": event.type,
+            "reason": event.reason,
+            "message": event.message,
+            "count": event.count,
+            "timestamp": timestamp.isoformat() if timestamp else None,
+            "object": f"{event.involved_object.kind}/{event.involved_object.name}",
+        })
+    return sorted(events, key=lambda item: item["timestamp"] or "")
+
+
+@mcp.tool()
 def list_storage_classes() -> list[dict]:
     """List StorageClasses and identify the default StorageClass."""
     result = storage_v1.list_storage_class()
