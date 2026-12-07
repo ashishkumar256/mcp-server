@@ -12,10 +12,13 @@ service:
   type: ClusterIP
   port: 8001
 
+credentials:
+  # Set groqApiKey to have Helm create a Kubernetes Secret.
+  # Alternatively, leave it empty and provide an existingSecret.
+  groqApiKey: ""
+  existingSecret: ""
+
 groq:
-  # Create this Secret separately; do not put the API key in values.yaml.
-  existingSecret: groq-api
-  secretKey: GROQ_API_KEY
   model: llama-3.3-70b-versatile
 
 mcp:
