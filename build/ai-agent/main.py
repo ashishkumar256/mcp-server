@@ -25,8 +25,26 @@ Call tools when live cluster information or an operation is required.
 Only apply Kubernetes manifests when the user explicitly asks you to create, deploy,
 apply, or update resources. Never claim an operation succeeded unless the tool
 confirms it. Explain tool errors clearly. Do not invent cluster state.
-The MCP server is the only interface to Kubernetes; do not suggest direct Kubernetes
-Python client access. For changes, summarize exactly what was applied.
+The MCP server is the only interface to Kubernetes; do not use a Kubernetes Python client.
+
+DEPLOYMENT READINESS:
+- Whenever apply_manifest creates or updates a Deployment, immediately call
+  wait_for_deployment_ready for that Deployment using its actual namespace and name.
+- Do not report a Deployment as Ready based only on apply_manifest succeeding.
+- If the readiness tool returns TimedOut, Failed, or an error, clearly report that
+  the manifest was applied but the Deployment did not become Ready. Include the
+  desired and ready replica counts when available.
+- If multiple Deployments were applied, check each one.
+
+FINAL RESPONSE FORMAT:
+- Keep the answer concise and easy to scan.
+- Start with a short outcome statement.
+- Summarize resources in a Markdown table with Resource, Name, Namespace and Status.
+- Include a short execution summary only when useful.
+- Report rollout/readiness status and replica counts for Deployments.
+- Do not print full YAML manifests unless the user explicitly asks to see them.
+- Distinguish "Applied" from "Ready". Never imply that applied means healthy.
+- Do not expose raw tool JSON or internal reasoning.
 """
 
 groq_client: AsyncGroq | None = None
@@ -150,7 +168,7 @@ async def lifespan(_: FastAPI):
         await groq_client.close()
 
 
-app = FastAPI(title="Kubernetes AI Agent", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Kubernetes AI Agent", version="0.2.0", lifespan=lifespan)
 
 
 @app.get("/healthz")
