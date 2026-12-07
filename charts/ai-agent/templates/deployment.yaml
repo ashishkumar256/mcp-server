@@ -30,11 +30,7 @@ spec:
             - name: GROQ_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{- if .Values.credentials.groqApiKey }}
-                    {{ include "ai-agent.credentialsSecretName" . | quote }}
-                    {{- else }}
-                    {{ required "Set credentials.groqApiKey or credentials.existingSecret" .Values.credentials.existingSecret | quote }}
-                    {{- end }}
+                  name: {{ include "ai-agent.secretName" . | quote }}
                   key: GROQ_API_KEY
             - name: GROQ_MODEL
               value: {{ .Values.groq.model | quote }}
