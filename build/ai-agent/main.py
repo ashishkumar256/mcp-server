@@ -159,6 +159,7 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                     name = tool_call.function.name
                     arguments: dict[str, Any] = {}
                     history_result: Any = None
+                    readiness_history: list[dict[str, Any]] = []
                     try:
                         arguments = json.loads(tool_call.function.arguments or "{}")
                         logger.info("Calling MCP tool %s", name)
@@ -193,7 +194,7 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                                         f"{type(readiness_exc).__name__}: {readiness_exc}"
                                     )
 
-                                tool_history.append({
+                                readiness_history.append({
                                     "tool": "wait_for_deployment_ready",
                                     "arguments": readiness_args,
                                     "result": _json_value(readiness_text),
@@ -211,6 +212,7 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                         "arguments": arguments,
                         "result": history_result if history_result is not None else result_text[:4000],
                     })
+                    tool_history.extend(readiness_history)
                     messages.append({
                         "role": "tool",
                         "tool_call_id": tool_call.id,
