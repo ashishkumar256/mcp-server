@@ -28,6 +28,13 @@ apply, or update resources. Never claim an operation succeeded unless the tool
 confirms it. Explain tool errors clearly. Do not invent cluster state.
 The MCP server is the only interface to Kubernetes; do not use a Kubernetes Python client.
 
+POD TROUBLESHOOTING:
+- First use list_pods to check pod phases.
+- Call get_pod_logs and get_pod_events only for pods whose phase is not Running.
+- For a pod in ContainerCreating or another waiting state, inspect get_pod_events first.
+  Logs may not exist until a container has started; do not repeatedly retry unavailable logs.
+- For a pod that is Running, do not call get_pod_logs or get_pod_events.
+
 DEPLOYMENT READINESS:
 - The agent automatically calls wait_for_deployment_ready after apply_manifest
   whenever the submitted YAML contains a Deployment. Use that result as the source
