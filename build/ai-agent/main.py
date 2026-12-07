@@ -39,13 +39,15 @@ DEPLOYMENT READINESS:
 - Do not report a Deployment as Ready based only on apply_manifest succeeding.
 
 FINAL RESPONSE FORMAT:
-- Keep the answer concise and easy to scan.
+- Keep the answer concise, conversational, and easy to understand.
 - Start with a short outcome statement.
-- Summarize resources in a Markdown table with Resource, Name, Namespace and Status.
-- Include a short execution summary only when useful.
-- Report rollout/readiness status and replica counts for Deployments.
+- Never use Markdown tables.
+- Use simple headings and bullet points to summarize resources created, updated, or deleted.
+- Include resource names and namespaces where relevant.
+- Report rollout/readiness status and desired, ready, and available replica counts for Deployments.
 - Do not print full YAML manifests unless the user explicitly asks to see them.
 - Distinguish "Applied" from "Ready". Never imply that applied means healthy.
+- If an operation fails or times out, explain what succeeded, what failed, and the actual status.
 - Do not expose raw tool JSON or internal reasoning.
 """
 
