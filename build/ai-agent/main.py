@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -31,10 +32,10 @@ The MCP server is the only interface to Kubernetes; do not use a Kubernetes Pyth
 POD TROUBLESHOOTING:
 - First use list_pods to check pod phases.
 - Call get_pod_logs and get_pod_events only for pods whose phase is not Running.
-- For a pod in ContainerCreating or another waiting state, call get_pod_events and do not call get_pod_logs.
-- Call get_pod_logs for a non-Running pod only when its container has started previously,
-  such as a crashed or restarted container.
-- For a pod that is Running, do not call get_pod_logs or get_pod_events.
+- If a pod is ContainerCreating, wait and recheck its phase every 5 seconds until it changes.
+- Once its phase changes, if it is not Running, collect both get_pod_events and get_pod_logs.
+- If the pod becomes Running, do not collect logs or events.
+- Do not request logs while the pod remains in ContainerCreating.
 
 DEPLOYMENT READINESS:
 - The agent automatically calls wait_for_deployment_ready after apply_manifest
@@ -173,6 +174,29 @@ async def _pod_phase(session: ClientSession, namespace: str, pod_name: str) -> s
     return None
 
 
+async def _wait_until_not_container_creating(
+    session: ClientSession,
+    namespace: str,
+    pod_name: str,
+    timeout_seconds: int = 180,
+    poll_interval_seconds: int = 5,
+) -> str | None:
+    """Poll pod phase while it remains ContainerCreating."""
+    deadline = asyncio.get_running_loop().time() + timeout_seconds
+    phase = await _pod_phase(session, namespace, pod_name)
+    while phase == "ContainerCreating":
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            logger.warning(
+                "Pod %s/%s remained ContainerCreating for %s seconds",
+                namespace, pod_name, timeout_seconds,
+            )
+            break
+        await asyncio.sleep(min(poll_interval_seconds, remaining))
+        phase = await _pod_phase(session, namespace, pod_name)
+    return phase
+
+
 def _namespace_names(value: Any) -> set[str]:
     """Extract namespace names from list_namespaces output."""
     if isinstance(value, str):
@@ -290,20 +314,61 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
 
                         skip_diagnostic = False
                         if name in {"get_pod_logs", "get_pod_events"}:
-                            pod_phase = await _pod_phase(
-                                session,
-                                arguments["namespace"],
-                                arguments["pod_name"],
-                            )
-                            if pod_phase is None or pod_phase == "Running":
+                            namespace = arguments["namespace"]
+                            pod_name = arguments["pod_name"]
+                            pod_phase = await _pod_phase(session, namespace, pod_name)
+
+                            if pod_phase == "ContainerCreating":
+                                logger.info(
+                                    "Waiting for pod %s/%s to leave ContainerCreating",
+                                    namespace, pod_name,
+                                )
+                                pod_phase = await _wait_until_not_container_creating(
+                                    session, namespace, pod_name,
+                                )
+
+                            if pod_phase == "Running":
                                 skip_diagnostic = True
                                 result_text = (
-                                    f"Skipped {name}: pod {arguments['pod_name']} "
-                                    "is Running. Diagnostics are only collected for non-Running pods."
+                                    f"Skipped diagnostics for {pod_name}: "
+                                    "the pod is now Running."
                                 )
                                 history_result = {"skipped": True, "pod_phase": pod_phase}
-                        
-                        if not skip_diagnostic:
+                            elif pod_phase is None:
+                                skip_diagnostic = True
+                                result_text = (
+                                    f"Could not find pod {pod_name} in namespace {namespace}; "
+                                    "diagnostics were not collected."
+                                )
+                                history_result = {"skipped": True, "pod_phase": None}
+                            else:
+                                # Once the pod leaves ContainerCreating, collect both
+                                # diagnostics for every non-Running phase.
+                                diagnostic_results = {}
+                                for diagnostic_tool in ("get_pod_events", "get_pod_logs"):
+                                    diagnostic_args = {
+                                        "namespace": namespace,
+                                        "pod_name": pod_name,
+                                    }
+                                    if diagnostic_tool == "get_pod_logs":
+                                        diagnostic_args["tail_lines"] = 100
+                                    diagnostic = await session.call_tool(
+                                        diagnostic_tool, diagnostic_args
+                                    )
+                                    diagnostic_text = _tool_result_text(diagnostic)
+                                    diagnostic_results[diagnostic_tool] = _json_value(
+                                        diagnostic_text
+                                    )
+                                    if diagnostic_tool != name:
+                                        preflight_history.append({
+                                            "tool": diagnostic_tool,
+                                            "arguments": diagnostic_args,
+                                            "result": diagnostic_results[diagnostic_tool],
+                                        })
+                                result_text = json.dumps(diagnostic_results, default=str)
+                                history_result = diagnostic_results
+
+                        if not skip_diagnostic and name not in {"get_pod_logs", "get_pod_events"}:
                             result = await session.call_tool(name, arguments)
                             result_text = _tool_result_text(result)
                             history_result = _json_value(result_text)
