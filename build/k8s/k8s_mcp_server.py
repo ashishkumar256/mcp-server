@@ -118,4 +118,7 @@ def apply_manifest(manifest: str, namespace: str = "default") -> list[str]:
 
 
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http", host="0.0.0.0", port=8000)
+    # FastMCP.run() reads bind settings from the FastMCP settings object.
+    mcp.settings.host = "0.0.0.0"
+    mcp.settings.port = 8000
+    mcp.run(transport="streamable-http")
