@@ -30,11 +30,12 @@ confirms it. Explain tool errors clearly. Do not invent cluster state.
 The MCP server is the only interface to Kubernetes; do not use a Kubernetes Python client.
 
 POD TROUBLESHOOTING:
-- First use list_pods to check pod phases.
-- Call get_pod_logs and get_pod_events only for pods whose phase is not Running.
-- If a pod is ContainerCreating, wait and recheck its phase every 5 seconds until it changes.
-- Once its phase changes, if it is not Running, collect both get_pod_events and get_pod_logs.
-- If the pod becomes Running, do not collect logs or events.
+- Use list_pods to check pod phase AND container readiness/state.
+- A pod is healthy only when its phase is Running and every regular container is Ready.
+- A Running pod with any unready, waiting, or terminated container is unhealthy and needs diagnostics.
+- If a pod is ContainerCreating, wait and recheck its status every 5 seconds until its phase changes.
+- If the pod becomes healthy (Running and all containers Ready), do not collect logs or events.
+- For an unhealthy pod, call get_pod_events first; call get_pod_logs only if events are empty or do not contain an actionable clue.
 - Do not request logs while the pod remains in ContainerCreating.
 
 DEPLOYMENT READINESS:
@@ -184,19 +185,32 @@ def _events_have_actionable_clue(value: Any) -> bool:
     return False
 
 
-async def _pod_phase(session: ClientSession, namespace: str, pod_name: str) -> str | None:
-    """Read the current pod phase before allowing diagnostic calls."""
+async def _pod_health(
+    session: ClientSession, namespace: str, pod_name: str
+) -> dict[str, Any] | None:
+    """Read pod phase and container readiness before allowing diagnostics."""
     result = await session.call_tool("list_pods", {"namespace": namespace})
     if getattr(result, "isError", False):
-        raise RuntimeError("Could not check pod phase before diagnostics")
+        raise RuntimeError("Could not check pod health before diagnostics")
     value = _json_value(_tool_result_text(result))
     if isinstance(value, dict):
         value = value.get("result", value.get("pods", []))
     if isinstance(value, list):
         for pod in value:
             if isinstance(pod, dict) and pod.get("name") == pod_name:
-                return pod.get("phase")
+                return pod
     return None
+
+
+async def _pod_phase(session: ClientSession, namespace: str, pod_name: str) -> str | None:
+    """Read the current pod phase."""
+    pod = await _pod_health(session, namespace, pod_name)
+    return pod.get("phase") if pod else None
+
+
+def _pod_is_healthy(pod: dict[str, Any] | None) -> bool:
+    """A Running phase alone is insufficient; all regular containers must be Ready."""
+    return bool(pod and pod.get("phase") == "Running" and pod.get("ready") is True)
 
 
 async def _wait_until_not_container_creating(
@@ -341,24 +355,31 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                         if name in {"get_pod_logs", "get_pod_events"}:
                             namespace = arguments["namespace"]
                             pod_name = arguments["pod_name"]
-                            pod_phase = await _pod_phase(session, namespace, pod_name)
+                            pod_status = await _pod_health(session, namespace, pod_name)
+                            pod_phase = pod_status.get("phase") if pod_status else None
 
                             if pod_phase == "ContainerCreating":
                                 logger.info(
                                     "Waiting for pod %s/%s to leave ContainerCreating",
                                     namespace, pod_name,
                                 )
-                                pod_phase = await _wait_until_not_container_creating(
+                                await _wait_until_not_container_creating(
                                     session, namespace, pod_name,
                                 )
+                                pod_status = await _pod_health(session, namespace, pod_name)
+                                pod_phase = pod_status.get("phase") if pod_status else None
 
-                            if pod_phase == "Running":
+                            if _pod_is_healthy(pod_status):
                                 skip_diagnostic = True
                                 result_text = (
                                     f"Skipped diagnostics for {pod_name}: "
-                                    "the pod is now Running."
+                                    "the pod is Running and all containers are Ready."
                                 )
-                                history_result = {"skipped": True, "pod_phase": pod_phase}
+                                history_result = {
+                                    "skipped": True,
+                                    "pod_phase": pod_phase,
+                                    "ready": True,
+                                }
                             elif pod_phase is None:
                                 skip_diagnostic = True
                                 result_text = (
