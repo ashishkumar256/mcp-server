@@ -72,6 +72,39 @@ class ChatResponse(BaseModel):
     tool_calls: list[dict[str, Any]]
 
 
+async def _create_completion_with_retry(messages: list[dict[str, Any]], tools: list[dict[str, Any]]):
+    """Retry malformed Groq tool-call generations with lower sampling temperature."""
+    temperatures = (0.1, 0.0, 0.0)
+    for attempt, temperature in enumerate(temperatures, start=1):
+        try:
+            return await groq_client.chat.completions.create(
+                model=GROQ_MODEL,
+                messages=messages,
+                tools=tools or None,
+                tool_choice="auto" if tools else None,
+                parallel_tool_calls=False,
+                temperature=temperature,
+            )
+        except Exception as exc:
+            status_code = getattr(exc, "status_code", None)
+            error_text = str(exc).lower()
+            is_tool_generation_error = (
+                status_code == 400
+                and (
+                    "tool_use_failed" in error_text
+                    or "failed to parse tool call arguments" in error_text
+                    or "invalid tool call generated" in error_text
+                )
+            )
+            if not is_tool_generation_error or attempt == len(temperatures):
+                raise
+            logger.warning(
+                "Groq returned malformed tool-call arguments; retrying "
+                "(attempt %s/%s, temperature=%s)",
+                attempt + 1, len(temperatures), temperatures[attempt],
+            )
+
+
 def _mcp_tools_to_groq(mcp_tools: list[Any]) -> list[dict[str, Any]]:
     tools = []
     for tool in mcp_tools:
@@ -288,13 +321,7 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
             groq_tools = _mcp_tools_to_groq(listed.tools)
 
             while True:
-                completion = await groq_client.chat.completions.create(
-                    model=GROQ_MODEL,
-                    messages=messages,
-                    tools=groq_tools or None,
-                    tool_choice="auto" if groq_tools else None,
-                    temperature=0.1,
-                )
+                completion = await _create_completion_with_retry(messages, groq_tools)
                 assistant_message = completion.choices[0].message
                 messages.append(assistant_message.model_dump(exclude_none=True))
 
