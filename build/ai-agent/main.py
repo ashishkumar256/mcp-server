@@ -7,7 +7,7 @@ from datetime import timedelta
 from typing import Any
 
 import yaml
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from groq import AsyncGroq
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
@@ -315,15 +315,19 @@ def _deployments_from_manifest(arguments: dict[str, Any]) -> list[dict[str, str]
     return deployments
 
 
-async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
+async def run_agent(
+    user_message: str,
+    messages: list[dict[str, Any]] | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
     if groq_client is None:
         raise RuntimeError("GROQ_API_KEY is not configured")
 
     tool_history: list[dict[str, Any]] = []
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": user_message},
-    ]
+    if messages is None:
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    elif not messages or messages[0].get("role") != "system":
+        raise ValueError("Conversation history must start with the system prompt")
+    messages.append({"role": "user", "content": user_message})
 
     async with streamablehttp_client(
         MCP_SERVER_URL, timeout=240.0, sse_read_timeout=240.0
@@ -572,3 +576,55 @@ async def chat(request: ChatRequest):
     except Exception as exc:
         logger.exception("Agent request failed")
         raise HTTPException(status_code=502, detail=f"Agent execution failed: {exc}") from exc
+
+
+@app.websocket("/ws/chat")
+async def websocket_chat(websocket: WebSocket):
+    """Keep conversation history for the lifetime of this WebSocket connection."""
+    await websocket.accept()
+
+    if groq_client is None:
+        await websocket.send_json({"error": "GROQ_API_KEY is not configured"})
+        await websocket.close(code=1011)
+        return
+
+    # This history belongs only to this connection. A new connection starts fresh.
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+    ]
+
+    try:
+        while True:
+            payload = await websocket.receive_json()
+            if not isinstance(payload, dict):
+                await websocket.send_json({
+                    "error": 'Send a JSON object containing a "message" field.'
+                })
+                continue
+
+            user_message = payload.get("message")
+            if not isinstance(user_message, str) or not user_message.strip():
+                await websocket.send_json({
+                    "error": 'The "message" field must be a non-empty string.'
+                })
+                continue
+            if len(user_message) > 12000:
+                await websocket.send_json({
+                    "error": "Message is too long; the maximum is 12000 characters."
+                })
+                continue
+
+            try:
+                answer, calls = await run_agent(user_message, messages)
+                await websocket.send_json({
+                    "response": answer,
+                    "model": GROQ_MODEL,
+                    "tool_calls": calls,
+                })
+            except Exception as exc:
+                logger.exception("WebSocket agent turn failed")
+                await websocket.send_json({
+                    "error": f"Agent execution failed: {type(exc).__name__}: {exc}"
+                })
+    except WebSocketDisconnect:
+        logger.info("WebSocket client disconnected")
