@@ -4,6 +4,7 @@ import os
 from contextlib import asynccontextmanager
 from typing import Any
 
+import yaml
 from fastapi import FastAPI, HTTPException
 from groq import AsyncGroq
 from mcp import ClientSession
@@ -28,13 +29,13 @@ confirms it. Explain tool errors clearly. Do not invent cluster state.
 The MCP server is the only interface to Kubernetes; do not use a Kubernetes Python client.
 
 DEPLOYMENT READINESS:
-- Whenever apply_manifest creates or updates a Deployment, immediately call
-  wait_for_deployment_ready for that Deployment using its actual namespace and name.
-- Do not report a Deployment as Ready based only on apply_manifest succeeding.
-- If the readiness tool returns TimedOut, Failed, or an error, clearly report that
+- The agent automatically calls wait_for_deployment_ready after apply_manifest
+  whenever the submitted YAML contains a Deployment. Use that result as the source
+  of truth for rollout status.
+- If the readiness result is TimedOut, Failed, or an error, clearly report that
   the manifest was applied but the Deployment did not become Ready. Include the
   desired and ready replica counts when available.
-- If multiple Deployments were applied, check each one.
+- Do not report a Deployment as Ready based only on apply_manifest succeeding.
 
 FINAL RESPONSE FORMAT:
 - Keep the answer concise and easy to scan.
@@ -95,6 +96,23 @@ def _tool_result_text(result: Any) -> str:
     return prefix + ("\n".join(blocks) if blocks else json.dumps(result, default=str))
 
 
+def _deployments_from_manifest(arguments: dict[str, Any]) -> list[dict[str, str]]:
+    manifest = arguments.get("manifest", "")
+    default_namespace = arguments.get("namespace", "default")
+    deployments = []
+    for document in yaml.safe_load_all(manifest):
+        if not isinstance(document, dict) or document.get("kind") != "Deployment":
+            continue
+        metadata = document.get("metadata") or {}
+        name = metadata.get("name")
+        if name:
+            deployments.append({
+                "namespace": metadata.get("namespace") or default_namespace,
+                "deployment_name": name,
+            })
+    return deployments
+
+
 async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
     if groq_client is None:
         raise RuntimeError("GROQ_API_KEY is not configured")
@@ -133,6 +151,43 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                         logger.info("Calling MCP tool %s", name)
                         result = await session.call_tool(name, arguments)
                         result_text = _tool_result_text(result)
+
+                        # Enforce rollout verification in the agent orchestration layer.
+                        # The LLM does not need to remember to request this follow-up tool.
+                        if name == "apply_manifest" and not getattr(result, "isError", False):
+                            for deployment in _deployments_from_manifest(arguments):
+                                readiness_args = {
+                                    **deployment,
+                                    "timeout_seconds": 180,
+                                    "poll_interval_seconds": 5,
+                                }
+                                try:
+                                    logger.info(
+                                        "Checking rollout for %s/%s",
+                                        deployment["namespace"],
+                                        deployment["deployment_name"],
+                                    )
+                                    readiness = await session.call_tool(
+                                        "wait_for_deployment_ready",
+                                        readiness_args,
+                                    )
+                                    readiness_text = _tool_result_text(readiness)
+                                except Exception as readiness_exc:
+                                    logger.exception("Deployment readiness check failed")
+                                    readiness_text = (
+                                        "Readiness check failed: "
+                                        f"{type(readiness_exc).__name__}: {readiness_exc}"
+                                    )
+
+                                tool_history.append({
+                                    "tool": "wait_for_deployment_ready",
+                                    "arguments": readiness_args,
+                                    "result": readiness_text[:4000],
+                                })
+                                result_text += (
+                                    "\nAutomatic Deployment readiness check: "
+                                    + readiness_text
+                                )
                     except Exception as exc:
                         logger.exception("MCP tool call failed: %s", name)
                         result_text = f"Tool execution failed: {type(exc).__name__}: {exc}"
