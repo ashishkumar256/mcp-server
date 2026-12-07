@@ -157,6 +157,21 @@ def _public_tool_arguments(name: str, arguments: dict[str, Any]) -> dict[str, An
     return {"resources": resources}
 
 
+async def _pod_phase(session: ClientSession, namespace: str, pod_name: str) -> str | None:
+    """Read the current pod phase before allowing diagnostic calls."""
+    result = await session.call_tool("list_pods", {"namespace": namespace})
+    if getattr(result, "isError", False):
+        raise RuntimeError("Could not check pod phase before diagnostics")
+    value = _json_value(_tool_result_text(result))
+    if isinstance(value, dict):
+        value = value.get("result", value.get("pods", []))
+    if isinstance(value, list):
+        for pod in value:
+            if isinstance(pod, dict) and pod.get("name") == pod_name:
+                return pod.get("phase")
+    return None
+
+
 def _namespace_names(value: Any) -> set[str]:
     """Extract namespace names from list_namespaces output."""
     if isinstance(value, str):
@@ -272,9 +287,25 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                                             + namespace_text
                                         )
 
-                        result = await session.call_tool(name, arguments)
-                        result_text = _tool_result_text(result)
-                        history_result = _json_value(result_text)
+                        skip_diagnostic = False
+                        if name in {"get_pod_logs", "get_pod_events"}:
+                            pod_phase = await _pod_phase(
+                                session,
+                                arguments["namespace"],
+                                arguments["pod_name"],
+                            )
+                            if pod_phase == "Running":
+                                skip_diagnostic = True
+                                result_text = (
+                                    f"Skipped {name}: pod {arguments['pod_name']} "
+                                    "is Running. Diagnostics are only collected for non-Running pods."
+                                )
+                                history_result = {"skipped": True, "pod_phase": pod_phase}
+                        
+                        if not skip_diagnostic:
+                            result = await session.call_tool(name, arguments)
+                            result_text = _tool_result_text(result)
+                            history_result = _json_value(result_text)
 
                         # Enforce rollout verification in the agent orchestration layer.
                         # The LLM does not need to remember to request this follow-up tool.
