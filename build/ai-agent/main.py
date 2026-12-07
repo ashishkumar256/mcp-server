@@ -33,10 +33,10 @@ POD TROUBLESHOOTING:
 - Use list_pods to check pod phase AND container readiness/state.
 - A pod is healthy only when its phase is Running and every regular container is Ready.
 - A Running pod with any unready, waiting, or terminated container is unhealthy and needs diagnostics.
-- If a pod is ContainerCreating, wait and recheck its status every 5 seconds until its phase changes.
+- If any regular or init container has state Waiting with reason ContainerCreating, wait and recheck every 5 seconds until that container leaves ContainerCreating.
 - If the pod becomes healthy (Running and all containers Ready), do not collect logs or events.
 - For an unhealthy pod, call get_pod_events first; call get_pod_logs only if events are empty or do not contain an actionable clue.
-- Do not request logs while the pod remains in ContainerCreating.
+- Do not request logs or events while any container remains in ContainerCreating.
 
 DEPLOYMENT READINESS:
 - The agent automatically calls wait_for_deployment_ready after apply_manifest
@@ -246,17 +246,32 @@ def _pod_is_healthy(pod: dict[str, Any] | None) -> bool:
     return bool(pod and pod.get("phase") == "Running" and pod.get("ready") is True)
 
 
+def _pod_is_container_creating(pod: dict[str, Any] | None) -> bool:
+    """Detect ContainerCreating from container waiting reasons, not the Pod phase."""
+    if not pod:
+        return False
+    for container_type in ("containers", "init_containers"):
+        for container in pod.get(container_type, []) or []:
+            details = container.get("details") or {}
+            if (
+                container.get("state") == "Waiting"
+                and details.get("reason") == "ContainerCreating"
+            ):
+                return True
+    return False
+
+
 async def _wait_until_not_container_creating(
     session: ClientSession,
     namespace: str,
     pod_name: str,
     timeout_seconds: int = 180,
     poll_interval_seconds: int = 5,
-) -> str | None:
-    """Poll pod phase while it remains ContainerCreating."""
+) -> dict[str, Any] | None:
+    """Poll container waiting reasons while any container remains ContainerCreating."""
     deadline = asyncio.get_running_loop().time() + timeout_seconds
-    phase = await _pod_phase(session, namespace, pod_name)
-    while phase == "ContainerCreating":
+    pod = await _pod_health(session, namespace, pod_name)
+    while _pod_is_container_creating(pod):
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
             logger.warning(
@@ -265,8 +280,8 @@ async def _wait_until_not_container_creating(
             )
             break
         await asyncio.sleep(min(poll_interval_seconds, remaining))
-        phase = await _pod_phase(session, namespace, pod_name)
-    return phase
+        pod = await _pod_health(session, namespace, pod_name)
+    return pod
 
 
 def _namespace_names(value: Any) -> set[str]:
@@ -385,15 +400,14 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                             pod_status = await _pod_health(session, namespace, pod_name)
                             pod_phase = pod_status.get("phase") if pod_status else None
 
-                            if pod_phase == "ContainerCreating":
+                            if _pod_is_container_creating(pod_status):
                                 logger.info(
-                                    "Waiting for pod %s/%s to leave ContainerCreating",
+                                    "Waiting for pod %s/%s while a container is ContainerCreating",
                                     namespace, pod_name,
                                 )
-                                await _wait_until_not_container_creating(
+                                pod_status = await _wait_until_not_container_creating(
                                     session, namespace, pod_name,
                                 )
-                                pod_status = await _pod_health(session, namespace, pod_name)
                                 pod_phase = pod_status.get("phase") if pod_status else None
 
                             if _pod_is_healthy(pod_status):
@@ -407,11 +421,11 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                                     "pod_phase": pod_phase,
                                     "ready": True,
                                 }
-                            elif pod_phase == "ContainerCreating":
+                            elif _pod_is_container_creating(pod_status):
                                 skip_diagnostic = True
                                 result_text = (
                                     f"Diagnostics deferred for {pod_name}: "
-                                    "the pod remained in ContainerCreating during the wait period."
+                                    "a container remained in ContainerCreating during the 180-second wait period."
                                 )
                                 history_result = {
                                     "skipped": True,
