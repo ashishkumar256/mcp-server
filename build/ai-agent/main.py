@@ -42,10 +42,12 @@ FINAL RESPONSE FORMAT:
 - Use simple, plain language. Keep the answer short and easy to understand.
 - State what happened, which resource was affected, and whether it succeeded.
 - For Deployments, state the namespace, Deployment name, readiness status, and ready replicas.
-- Never use Markdown tables or print YAML manifests unless explicitly requested.
+- Never include YAML in the response, even if the user asks for a deployment or resource configuration.
+- Never include YAML in code blocks, inline snippets, explanations, tool-call details, tool results, or error messages.
+- Describe resources in plain language using their kind, name, namespace, and relevant settings.
+- Do not expose manifest content or raw tool JSON.
 - Distinguish "Applied" from "Ready". Never imply that applied means healthy.
 - If an operation fails or times out, explain the failure in simple words.
-- Do not expose raw tool JSON or internal reasoning.
 """
 
 groq_client: AsyncGroq | None = None
@@ -125,6 +127,28 @@ def _namespaces_from_manifest(arguments: dict[str, Any]) -> list[str]:
         metadata = document.get("metadata") or {}
         namespaces.add(metadata.get("namespace") or default_namespace)
     return sorted(ns for ns in namespaces if ns and ns != "default")
+
+
+def _public_tool_arguments(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Hide manifest content from the API response while retaining a readable summary."""
+    if name != "apply_manifest":
+        return arguments
+
+    resources = []
+    try:
+        for document in yaml.safe_load_all(arguments.get("manifest", "")):
+            if not isinstance(document, dict):
+                continue
+            metadata = document.get("metadata") or {}
+            resources.append({
+                "kind": document.get("kind", "Resource"),
+                "name": metadata.get("name", "unknown"),
+                "namespace": metadata.get("namespace") or arguments.get("namespace", "default"),
+            })
+    except yaml.YAMLError:
+        resources.append({"kind": "Resource", "name": "details unavailable"})
+
+    return {"resources": resources}
 
 
 def _namespace_names(value: Any) -> set[str]:
@@ -230,10 +254,10 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                                     namespace_text = _tool_result_text(create_namespace)
                                     preflight_history.append({
                                         "tool": "apply_manifest",
-                                        "arguments": {
-                                            "manifest": namespace_manifest,
-                                            "namespace": "default",
-                                        },
+                                        "arguments": _public_tool_arguments(
+                                            "apply_manifest",
+                                            {"manifest": namespace_manifest, "namespace": "default"},
+                                        ),
                                         "result": _json_value(namespace_text),
                                     })
                                     if getattr(create_namespace, "isError", False):
@@ -289,7 +313,7 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                     tool_history.extend(preflight_history)
                     tool_history.append({
                         "tool": name,
-                        "arguments": arguments,
+                        "arguments": _public_tool_arguments(name, arguments),
                         "result": history_result if history_result is not None else result_text[:4000],
                     })
                     tool_history.extend(readiness_history)
