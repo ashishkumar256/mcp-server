@@ -5,11 +5,38 @@ from kubernetes import client, config
 from kubernetes.dynamic import DynamicClient
 from kubernetes.config.config_exception import ConfigException
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("k8s-mcp")
 
-mcp = FastMCP("Kubernetes MCP Server", stateless_http=True, json_response=True)
+# Allow requests addressed to the Kubernetes Service DNS names.
+# Keep DNS-rebinding protection enabled rather than accepting arbitrary Host headers.
+transport_security = TransportSecuritySettings(
+    allowed_hosts=[
+        "k8s-mcp-server",
+        "k8s-mcp-server:8000",
+        "k8s-mcp-server:*",
+        "k8s-mcp-server.ai",
+        "k8s-mcp-server.ai:8000",
+        "k8s-mcp-server.ai:*",
+        "k8s-mcp-server.ai.svc",
+        "k8s-mcp-server.ai.svc:8000",
+        "k8s-mcp-server.ai.svc:*",
+        "k8s-mcp-server.ai.svc.cluster.local",
+        "k8s-mcp-server.ai.svc.cluster.local:8000",
+        "k8s-mcp-server.ai.svc.cluster.local:*",
+    ]
+)
+
+mcp = FastMCP(
+    "Kubernetes MCP Server",
+    host="0.0.0.0",
+    port=8000,
+    stateless_http=True,
+    json_response=True,
+    transport_security=transport_security,
+)
 
 try:
     config.load_incluster_config()
@@ -118,7 +145,4 @@ def apply_manifest(manifest: str, namespace: str = "default") -> list[str]:
 
 
 if __name__ == "__main__":
-    # FastMCP.run() reads bind settings from the FastMCP settings object.
-    mcp.settings.host = "0.0.0.0"
-    mcp.settings.port = 8000
     mcp.run(transport="streamable-http")
