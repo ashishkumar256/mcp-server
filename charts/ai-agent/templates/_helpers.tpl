@@ -19,6 +19,14 @@
 {{- printf "%s-credentials" (include "ai-agent.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end }}
 
+{{- define "ai-agent.secretName" -}}
+{{- if .Values.credentials.groqApiKey -}}
+{{- include "ai-agent.credentialsSecretName" . -}}
+{{- else -}}
+{{- required "Set credentials.groqApiKey or credentials.existingSecret" .Values.credentials.existingSecret -}}
+{{- end -}}
+{{- end }}
+
 {{- define "ai-agent.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 app.kubernetes.io/name: {{ include "ai-agent.name" . }}
