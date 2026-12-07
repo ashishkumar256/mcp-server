@@ -1,0 +1,6 @@
+apiVersion: v2
+name: ai-agent
+description: AI agent that operates Kubernetes through an MCP server
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
