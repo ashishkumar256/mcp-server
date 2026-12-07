@@ -8,11 +8,13 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY k8s_mcp_server.py .
-
+# Create the unprivileged runtime user and ensure the application is readable.
 RUN useradd --create-home --uid 10001 appuser
-USER 10001
+COPY --chown=10001:10001 k8s_mcp_server.py .
+RUN chmod 0444 /app/k8s_mcp_server.py
+
+USER 10001:10001
 
 EXPOSE 8000
 
-CMD ["python", "k8s_mcp_server.py"]
+CMD ["python", "/app/k8s_mcp_server.py"]
