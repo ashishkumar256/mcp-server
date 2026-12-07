@@ -1,0 +1,169 @@
+import json
+import logging
+import os
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from groq import AsyncGroq
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
+from pydantic import BaseModel, Field
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+logger = logging.getLogger("k8s-ai-agent")
+
+MCP_SERVER_URL = os.getenv(
+    "MCP_SERVER_URL",
+    "http://k8s-mcp-server-kubernetes-mcp-server:8000/mcp",
+)
+GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+MAX_TOOL_ROUNDS = int(os.getenv("MAX_TOOL_ROUNDS", "8"))
+SYSTEM_PROMPT = """You are a Kubernetes operations assistant.
+Use the connected Kubernetes MCP tools to answer questions about the cluster.
+Call tools when live cluster information or an operation is required.
+Only apply Kubernetes manifests when the user explicitly asks you to create, deploy,
+apply, or update resources. Never claim an operation succeeded unless the tool
+confirms it. Explain tool errors clearly. Do not invent cluster state.
+The MCP server is the only interface to Kubernetes; do not suggest direct Kubernetes
+Python client access. For changes, summarize exactly what was applied.
+"""
+
+groq_client: AsyncGroq | None = None
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=12000)
+
+
+class ChatResponse(BaseModel):
+    response: str
+    model: str
+    tool_calls: list[dict[str, Any]]
+
+
+def _mcp_tools_to_groq(mcp_tools: list[Any]) -> list[dict[str, Any]]:
+    tools = []
+    for tool in mcp_tools:
+        tools.append({
+            "type": "function",
+            "function": {
+                "name": tool.name,
+                "description": tool.description or tool.name,
+                "parameters": tool.inputSchema or {
+                    "type": "object",
+                    "properties": {},
+                },
+            },
+        })
+    return tools
+
+
+def _tool_result_text(result: Any) -> str:
+    if getattr(result, "isError", False):
+        prefix = "MCP tool returned an error: "
+    else:
+        prefix = ""
+    structured = getattr(result, "structuredContent", None)
+    if structured is not None:
+        return prefix + json.dumps(structured, default=str)
+    blocks = []
+    for item in getattr(result, "content", []) or []:
+        text_value = getattr(item, "text", None)
+        if text_value is not None:
+            blocks.append(text_value)
+        else:
+            blocks.append(str(item))
+    return prefix + ("\n".join(blocks) if blocks else json.dumps(result, default=str))
+
+
+async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
+    if groq_client is None:
+        raise RuntimeError("GROQ_API_KEY is not configured")
+
+    tool_history: list[dict[str, Any]] = []
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_message},
+    ]
+
+    async with streamablehttp_client(MCP_SERVER_URL) as (read_stream, write_stream, _):
+        async with ClientSession(read_stream, write_stream) as session:
+            await session.initialize()
+            listed = await session.list_tools()
+            groq_tools = _mcp_tools_to_groq(listed.tools)
+
+            for _ in range(MAX_TOOL_ROUNDS):
+                completion = await groq_client.chat.completions.create(
+                    model=GROQ_MODEL,
+                    messages=messages,
+                    tools=groq_tools or None,
+                    tool_choice="auto" if groq_tools else None,
+                    temperature=0.1,
+                )
+                assistant_message = completion.choices[0].message
+                messages.append(assistant_message.model_dump(exclude_none=True))
+
+                if not assistant_message.tool_calls:
+                    return assistant_message.content or "The model returned an empty response.", tool_history
+
+                for tool_call in assistant_message.tool_calls:
+                    name = tool_call.function.name
+                    try:
+                        arguments = json.loads(tool_call.function.arguments or "{}")
+                        logger.info("Calling MCP tool %s", name)
+                        result = await session.call_tool(name, arguments)
+                        result_text = _tool_result_text(result)
+                    except Exception as exc:
+                        logger.exception("MCP tool call failed: %s", name)
+                        result_text = f"Tool execution failed: {type(exc).__name__}: {exc}"
+
+                    tool_history.append({
+                        "tool": name,
+                        "arguments": arguments if "arguments" in locals() else {},
+                        "result": result_text[:4000],
+                    })
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "content": result_text[:12000],
+                    })
+
+    return (
+        "I reached the maximum number of tool-call rounds before completing the request. "
+        "Please narrow the task or split it into smaller steps.",
+        tool_history,
+    )
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    global groq_client
+    api_key = os.getenv("GROQ_API_KEY")
+    if api_key:
+        groq_client = AsyncGroq(api_key=api_key)
+    else:
+        logger.warning("GROQ_API_KEY is not configured; /chat requests will fail")
+    yield
+    if groq_client is not None:
+        await groq_client.close()
+
+
+app = FastAPI(title="Kubernetes AI Agent", version="0.1.0", lifespan=lifespan)
+
+
+@app.get("/healthz")
+async def healthz():
+    return {"status": "ok"}
+
+
+@app.post("/chat", response_model=ChatResponse)
+async def chat(request: ChatRequest):
+    if groq_client is None:
+        raise HTTPException(status_code=503, detail="GROQ_API_KEY is not configured")
+    try:
+        answer, calls = await run_agent(request.message)
+        return ChatResponse(response=answer, model=GROQ_MODEL, tool_calls=calls)
+    except Exception as exc:
+        logger.exception("Agent request failed")
+        raise HTTPException(status_code=502, detail=f"Agent execution failed: {exc}") from exc
