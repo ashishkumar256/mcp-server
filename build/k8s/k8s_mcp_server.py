@@ -1,4 +1,5 @@
 import logging
+import time
 
 import yaml
 from kubernetes import client, config
@@ -10,19 +11,11 @@ from mcp.server.transport_security import TransportSecuritySettings
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("k8s-mcp")
 
-# Allow requests addressed to the Kubernetes Service DNS names.
-# Keep DNS-rebinding protection enabled rather than accepting arbitrary Host headers.
 transport_security = TransportSecuritySettings(
     allowed_hosts=[
-        "k8s-mcp-server",
-        "k8s-mcp-server:8000",
-        "k8s-mcp-server:*",
-        "k8s-mcp-server.ai",
-        "k8s-mcp-server.ai:8000",
-        "k8s-mcp-server.ai:*",
-        "k8s-mcp-server.ai.svc",
-        "k8s-mcp-server.ai.svc:8000",
-        "k8s-mcp-server.ai.svc:*",
+        "k8s-mcp-server", "k8s-mcp-server:8000", "k8s-mcp-server:*",
+        "k8s-mcp-server.ai", "k8s-mcp-server.ai:8000", "k8s-mcp-server.ai:*",
+        "k8s-mcp-server.ai.svc", "k8s-mcp-server.ai.svc:8000", "k8s-mcp-server.ai.svc:*",
         "k8s-mcp-server.ai.svc.cluster.local",
         "k8s-mcp-server.ai.svc.cluster.local:8000",
         "k8s-mcp-server.ai.svc.cluster.local:*",
@@ -47,6 +40,7 @@ except ConfigException:
 
 api_client = client.ApiClient()
 core_v1 = client.CoreV1Api(api_client)
+apps_v1 = client.AppsV1Api(api_client)
 storage_v1 = client.StorageV1Api(api_client)
 dynamic_client = DynamicClient(api_client)
 
@@ -142,6 +136,76 @@ def apply_manifest(manifest: str, namespace: str = "default") -> list[str]:
             )
         applied.append(f"{kind}/{response.metadata.name} applied")
     return applied
+
+
+@mcp.tool()
+def wait_for_deployment_ready(
+    namespace: str,
+    deployment_name: str,
+    timeout_seconds: int = 180,
+    poll_interval_seconds: int = 5,
+) -> dict:
+    """Wait for a Deployment rollout after apply_manifest. Call this after applying a Deployment. Returns Ready only when all desired replicas are updated and available; otherwise returns Failed or TimedOut with replica counts."""
+    if not 1 <= timeout_seconds <= 600:
+        raise ValueError("timeout_seconds must be between 1 and 600")
+    if not 1 <= poll_interval_seconds <= 30:
+        raise ValueError("poll_interval_seconds must be between 1 and 30")
+
+    deadline = time.monotonic() + timeout_seconds
+
+    while True:
+        deployment = apps_v1.read_namespaced_deployment(
+            name=deployment_name,
+            namespace=namespace,
+        )
+        desired = (
+            deployment.spec.replicas
+            if deployment.spec and deployment.spec.replicas is not None
+            else 1
+        )
+        status = deployment.status
+        ready = (status.ready_replicas or 0) if status else 0
+        available = (status.available_replicas or 0) if status else 0
+        updated = (status.updated_replicas or 0) if status else 0
+        conditions = (status.conditions or []) if status else []
+
+        failed_condition = next(
+            (
+                condition for condition in conditions
+                if condition.type == "Progressing"
+                and condition.status == "False"
+                and condition.reason == "ProgressDeadlineExceeded"
+            ),
+            None,
+        )
+
+        result = {
+            "status": "Ready" if available >= desired and updated >= desired else "Progressing",
+            "namespace": namespace,
+            "deployment": deployment_name,
+            "desired_replicas": desired,
+            "ready_replicas": ready,
+            "available_replicas": available,
+            "updated_replicas": updated,
+        }
+
+        if result["status"] == "Ready":
+            return result
+
+        if failed_condition:
+            result["status"] = "Failed"
+            result["reason"] = failed_condition.message or failed_condition.reason
+            return result
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            result["status"] = "TimedOut"
+            result["message"] = (
+                f"Deployment did not become ready within {timeout_seconds} seconds"
+            )
+            return result
+
+        time.sleep(min(poll_interval_seconds, remaining))
 
 
 if __name__ == "__main__":
