@@ -23,7 +23,7 @@ groq:
 
 mcp:
   # Assumes the MCP server is installed in the same namespace.
-  url: http://k8s-mcp-server-kubernetes-mcp-server:8000/mcp
+  url: http://k8s-mcp-server:8000/mcp
 
 agent:
   maxToolRounds: 8
