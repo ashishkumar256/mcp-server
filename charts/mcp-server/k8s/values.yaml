@@ -19,13 +19,17 @@ service:
   type: ClusterIP
   port: 8000
 
-# Workload permissions are restricted to the Helm release namespace.
-# Cluster-scoped read permissions are grouped into one ClusterRole.
+# Workload permissions are namespace-scoped. Add other namespaces explicitly
+# when the MCP server needs to manage workloads outside its release namespace.
 rbac:
   create: true
   clusterScopedReader: true
   # Namespace listing is cluster-scoped; enable only if list_namespaces is needed.
   namespaceReader: false
+  additionalNamespaces: []
+  # Example:
+  # additionalNamespaces:
+  #   - middleware
 
 resources:
   requests:
