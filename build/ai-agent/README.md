@@ -1,0 +1,81 @@
+# Kubernetes AI Agent
+
+An HTTP AI agent that uses the Kubernetes MCP server for all cluster interactions.
+It does not import or use the Kubernetes Python client.
+
+## Architecture
+
+```text
+User / API client
+      |
+      v
+Kubernetes AI Agent (FastAPI + Groq)
+      |  MCP Streamable HTTP
+      v
+Kubernetes MCP Server
+      |
+      v
+Kubernetes API
+```
+
+The agent discovers MCP tools at runtime, exposes their schemas to the Groq model,
+executes requested tool calls through an MCP client session, and returns the model's
+final response together with a tool-call trace.
+
+## Configuration
+
+| Environment variable | Default | Description |
+|---|---|---|
+| `GROQ_API_KEY` | Required | Groq API key |
+| `GROQ_MODEL` | `llama-3.3-70b-versatile` | Groq chat model |
+| `MCP_SERVER_URL` | `http://k8s-mcp-server-kubernetes-mcp-server:8000/mcp` | MCP Streamable HTTP endpoint |
+| `MAX_TOOL_ROUNDS` | `8` | Maximum agent tool-call rounds |
+
+## Run locally
+
+Install dependencies and configure environment variables:
+
+```bash
+cd build/ai-agent
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+export GROQ_API_KEY="your-groq-api-key"
+export MCP_SERVER_URL="http://localhost:8000/mcp"
+uvicorn main:app --host 0.0.0.0 --port 8001
+```
+
+The MCP server must be reachable at `MCP_SERVER_URL`. For a cluster-local MCP server,
+use kubectl port-forward from another terminal:
+
+```bash
+kubectl -n ai port-forward svc/k8s-mcp-server-kubernetes-mcp-server 8000:8000
+```
+
+## Send a request
+
+```bash
+curl -X POST http://localhost:8001/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"message":"List pods in the ai namespace and summarize their status."}'
+```
+
+Example deployment request:
+
+```bash
+curl -X POST http://localhost:8001/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"message":"Apply an Nginx Deployment with 2 replicas in the test namespace."}'
+```
+
+The response contains the model's answer and a `tool_calls` array showing the MCP tools
+invoked and their results.
+
+## Security notes
+
+- Keep the agent API internal; the sample does not implement user authentication.
+- Store the Groq API key in a Kubernetes Secret, not in source control or image layers.
+- The agent can invoke every tool exposed by the configured MCP server. Its
+  `apply_manifest` tool can modify cluster resources, subject to the MCP server's RBAC.
+- Review and restrict MCP server tools and RBAC before exposing the agent to users.
