@@ -19,7 +19,7 @@ credentials:
   existingSecret: ""
 
 groq:
-  model: llama-3.3-70b-versatile
+  model: openai/gpt-oss-120b
 
 mcp:
   # Assumes the MCP server is installed in the same namespace.
