@@ -54,17 +54,72 @@ def list_namespaces() -> list[dict]:
 
 @mcp.tool()
 def list_pods(namespace: str) -> list[dict]:
-    """List pods in a namespace, including phase and node."""
+    """List pods with phase, readiness, container states, restart counts, and node."""
     result = core_v1.list_namespaced_pod(namespace=namespace)
-    return [
-        {
+    pods = []
+
+    for pod in result.items:
+        status = pod.status
+        regular_statuses = status.container_statuses or [] if status else []
+        init_statuses = status.init_container_statuses or [] if status else []
+
+        def container_details(container_status):
+            state = container_status.state
+            if state.running:
+                state_name = "Running"
+                state_details = {"started_at": (
+                    state.running.started_at.isoformat()
+                    if state.running.started_at else None
+                )}
+            elif state.waiting:
+                state_name = "Waiting"
+                state_details = {
+                    "reason": state.waiting.reason,
+                    "message": state.waiting.message,
+                }
+            elif state.terminated:
+                state_name = "Terminated"
+                state_details = {
+                    "reason": state.terminated.reason,
+                    "message": state.terminated.message,
+                    "exit_code": state.terminated.exit_code,
+                    "finished_at": (
+                        state.terminated.finished_at.isoformat()
+                        if state.terminated.finished_at else None
+                    ),
+                }
+            else:
+                state_name = "Unknown"
+                state_details = {}
+
+            return {
+                "name": container_status.name,
+                "ready": container_status.ready,
+                "restart_count": container_status.restart_count,
+                "state": state_name,
+                "details": state_details,
+            }
+
+        containers = [container_details(item) for item in regular_statuses]
+        init_containers = [container_details(item) for item in init_statuses]
+        all_containers_ready = (
+            bool(containers)
+            and all(item["ready"] for item in containers)
+            and all(item["state"] == "Terminated" and item["details"].get("exit_code") == 0
+                    for item in init_containers)
+        )
+
+        pods.append({
             "name": pod.metadata.name,
             "namespace": pod.metadata.namespace,
-            "phase": pod.status.phase if pod.status else None,
+            "phase": status.phase if status else None,
+            "ready": all_containers_ready,
             "node": pod.spec.node_name if pod.spec else None,
-        }
-        for pod in result.items
-    ]
+            "containers": containers,
+            "init_containers": init_containers,
+        })
+
+    return pods
 
 
 @mcp.tool()
