@@ -19,17 +19,11 @@ service:
   type: ClusterIP
   port: 8000
 
-# Workload permissions are namespace-scoped. Add other namespaces explicitly
-# when the MCP server needs to manage workloads outside its release namespace.
+# Full cluster-wide permissions. The ServiceAccount is bound to
+# the built-in cluster-admin ClusterRole when enabled.
+# Disable only if you manage equivalent RBAC externally.
 rbac:
   create: true
-  clusterScopedReader: true
-  # Namespace listing is cluster-scoped; enable only if list_namespaces is needed.
-  namespaceReader: false
-  additionalNamespaces: []
-  # Example:
-  # additionalNamespaces:
-  #   - middleware
 
 resources:
   requests:
