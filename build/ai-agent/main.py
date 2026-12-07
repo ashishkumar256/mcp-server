@@ -109,6 +109,7 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
 
                 for tool_call in assistant_message.tool_calls:
                     name = tool_call.function.name
+                    arguments: dict[str, Any] = {}
                     try:
                         arguments = json.loads(tool_call.function.arguments or "{}")
                         logger.info("Calling MCP tool %s", name)
@@ -120,7 +121,7 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
 
                     tool_history.append({
                         "tool": name,
-                        "arguments": arguments if "arguments" in locals() else {},
+                        "arguments": arguments,
                         "result": result_text[:4000],
                     })
                     messages.append({
