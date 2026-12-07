@@ -380,6 +380,17 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                                     "pod_phase": pod_phase,
                                     "ready": True,
                                 }
+                            elif pod_phase == "ContainerCreating":
+                                skip_diagnostic = True
+                                result_text = (
+                                    f"Diagnostics deferred for {pod_name}: "
+                                    "the pod remained in ContainerCreating during the wait period."
+                                )
+                                history_result = {
+                                    "skipped": True,
+                                    "pod_phase": pod_phase,
+                                    "reason": "ContainerCreating timeout",
+                                }
                             elif pod_phase is None:
                                 skip_diagnostic = True
                                 result_text = (
