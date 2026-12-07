@@ -159,6 +159,31 @@ def _public_tool_arguments(name: str, arguments: dict[str, Any]) -> dict[str, An
     return {"resources": resources}
 
 
+def _events_have_actionable_clue(value: Any) -> bool:
+    """Return True when pod events contain a warning or a known failure reason."""
+    if isinstance(value, str):
+        value = _json_value(value)
+    if isinstance(value, dict):
+        value = value.get("result", value.get("events", []))
+    if not isinstance(value, list):
+        return False
+
+    failure_reasons = {
+        "FailedScheduling", "FailedMount", "FailedAttachVolume",
+        "FailedCreatePodSandBox", "ErrImagePull", "ImagePullBackOff",
+        "InvalidImageName", "CrashLoopBackOff", "BackOff",
+        "Failed", "FailedCreate",
+    }
+    for event in value:
+        if not isinstance(event, dict):
+            continue
+        if str(event.get("type", "")).lower() == "warning":
+            return True
+        if event.get("reason") in failure_reasons:
+            return True
+    return False
+
+
 async def _pod_phase(session: ClientSession, namespace: str, pod_name: str) -> str | None:
     """Read the current pod phase before allowing diagnostic calls."""
     result = await session.call_tool("list_pods", {"namespace": namespace})
@@ -342,29 +367,44 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                                 )
                                 history_result = {"skipped": True, "pod_phase": None}
                             else:
-                                # Once the pod leaves ContainerCreating, collect both
-                                # diagnostics for every non-Running phase.
-                                diagnostic_results = {}
-                                for diagnostic_tool in ("get_pod_events", "get_pod_logs"):
-                                    diagnostic_args = {
-                                        "namespace": namespace,
-                                        "pod_name": pod_name,
+                                # Events are the first diagnostic. Fetch logs only when
+                                # events do not expose an actionable failure clue.
+                                event_args = {
+                                    "namespace": namespace,
+                                    "pod_name": pod_name,
+                                }
+                                events = await session.call_tool("get_pod_events", event_args)
+                                events_text = _tool_result_text(events)
+                                events_value = _json_value(events_text)
+                                diagnostic_results = {"get_pod_events": events_value}
+                                if name != "get_pod_events":
+                                    preflight_history.append({
+                                        "tool": "get_pod_events",
+                                        "arguments": event_args,
+                                        "result": events_value,
+                                    })
+
+                                if not _events_have_actionable_clue(events_value):
+                                    logs_args = {
+                                        **event_args,
+                                        "tail_lines": 100,
                                     }
-                                    if diagnostic_tool == "get_pod_logs":
-                                        diagnostic_args["tail_lines"] = 100
-                                    diagnostic = await session.call_tool(
-                                        diagnostic_tool, diagnostic_args
-                                    )
-                                    diagnostic_text = _tool_result_text(diagnostic)
-                                    diagnostic_results[diagnostic_tool] = _json_value(
-                                        diagnostic_text
-                                    )
-                                    if diagnostic_tool != name:
+                                    logs = await session.call_tool("get_pod_logs", logs_args)
+                                    logs_text = _tool_result_text(logs)
+                                    logs_value = _json_value(logs_text)
+                                    diagnostic_results["get_pod_logs"] = logs_value
+                                    if name != "get_pod_logs":
                                         preflight_history.append({
-                                            "tool": diagnostic_tool,
-                                            "arguments": diagnostic_args,
-                                            "result": diagnostic_results[diagnostic_tool],
+                                            "tool": "get_pod_logs",
+                                            "arguments": logs_args,
+                                            "result": logs_value,
                                         })
+                                else:
+                                    diagnostic_results["get_pod_logs"] = {
+                                        "skipped": True,
+                                        "reason": "Pod events already contain an actionable clue.",
+                                    }
+
                                 result_text = json.dumps(diagnostic_results, default=str)
                                 history_result = diagnostic_results
 
