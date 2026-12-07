@@ -2,6 +2,7 @@ import json
 import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any
 
 import yaml
@@ -123,8 +124,12 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
         {"role": "user", "content": user_message},
     ]
 
-    async with streamablehttp_client(MCP_SERVER_URL) as (read_stream, write_stream, _):
-        async with ClientSession(read_stream, write_stream) as session:
+    async with streamablehttp_client(
+        MCP_SERVER_URL, timeout=240.0, sse_read_timeout=240.0
+    ) as (read_stream, write_stream, _):
+        async with ClientSession(
+            read_stream, write_stream, read_timeout_seconds=timedelta(seconds=240)
+        ) as session:
             await session.initialize()
             listed = await session.list_tools()
             groq_tools = _mcp_tools_to_groq(listed.tools)
