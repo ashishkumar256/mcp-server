@@ -39,15 +39,12 @@ DEPLOYMENT READINESS:
 - Do not report a Deployment as Ready based only on apply_manifest succeeding.
 
 FINAL RESPONSE FORMAT:
-- Keep the answer concise, conversational, and easy to understand.
-- Start with a short outcome statement.
-- Never use Markdown tables.
-- Use simple headings and bullet points to summarize resources created, updated, or deleted.
-- Include resource names and namespaces where relevant.
-- Report rollout/readiness status and desired, ready, and available replica counts for Deployments.
-- Do not print full YAML manifests unless the user explicitly asks to see them.
+- Use simple, plain language. Keep the answer short and easy to understand.
+- State what happened, which resource was affected, and whether it succeeded.
+- For Deployments, state the namespace, Deployment name, readiness status, and ready replicas.
+- Never use Markdown tables or print YAML manifests unless explicitly requested.
 - Distinguish "Applied" from "Ready". Never imply that applied means healthy.
-- If an operation fails or times out, explain what succeeded, what failed, and the actual status.
+- If an operation fails or times out, explain the failure in simple words.
 - Do not expose raw tool JSON or internal reasoning.
 """
 
@@ -79,6 +76,14 @@ def _mcp_tools_to_groq(mcp_tools: list[Any]) -> list[dict[str, Any]]:
             },
         })
     return tools
+
+
+def _json_value(value: str) -> Any:
+    """Return parsed JSON when a tool result contains JSON; otherwise keep text."""
+    try:
+        return json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return value
 
 
 def _tool_result_text(result: Any) -> str:
@@ -153,11 +158,13 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                 for tool_call in assistant_message.tool_calls:
                     name = tool_call.function.name
                     arguments: dict[str, Any] = {}
+                    history_result: Any = None
                     try:
                         arguments = json.loads(tool_call.function.arguments or "{}")
                         logger.info("Calling MCP tool %s", name)
                         result = await session.call_tool(name, arguments)
                         result_text = _tool_result_text(result)
+                        history_result = _json_value(result_text)
 
                         # Enforce rollout verification in the agent orchestration layer.
                         # The LLM does not need to remember to request this follow-up tool.
@@ -189,7 +196,7 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                                 tool_history.append({
                                     "tool": "wait_for_deployment_ready",
                                     "arguments": readiness_args,
-                                    "result": readiness_text[:4000],
+                                    "result": _json_value(readiness_text),
                                 })
                                 result_text += (
                                     "\nAutomatic Deployment readiness check: "
@@ -202,7 +209,7 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                     tool_history.append({
                         "tool": name,
                         "arguments": arguments,
-                        "result": result_text[:4000],
+                        "result": history_result if history_result is not None else result_text[:4000],
                     })
                     messages.append({
                         "role": "tool",
