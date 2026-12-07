@@ -15,6 +15,10 @@
 {{- end -}}
 {{- end }}
 
+{{- define "ai-agent.credentialsSecretName" -}}
+{{- printf "%s-credentials" (include "ai-agent.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end }}
+
 {{- define "ai-agent.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 app.kubernetes.io/name: {{ include "ai-agent.name" . }}
