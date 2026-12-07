@@ -79,3 +79,30 @@ invoked and their results.
 - The agent can invoke every tool exposed by the configured MCP server. Its
   `apply_manifest` tool can modify cluster resources, subject to the MCP server's RBAC.
 - Review and restrict MCP server tools and RBAC before exposing the agent to users.
+
+## Stateful WebSocket chat
+
+The WebSocket endpoint keeps conversation history for as long as the connection stays
+open. Send one JSON message and wait for its response before sending the next message.
+Later questions can refer to namespaces, pods, or other details discussed earlier.
+
+Connect with `websocat`:
+
+```bash
+websocat ws://localhost:8001/ws/chat
+```
+
+Then send messages one at a time:
+
+```json
+{"message":"Show me the list of namespaces"}
+{"message":"Show me the pods in the middleware namespace"}
+{"message":"Show me their logs"}
+```
+
+Each message receives a JSON response containing the agent's answer, model, and tool-call
+trace. The existing HTTP `/chat` endpoint remains stateless and unchanged.
+
+Conversation history is held in application memory and is isolated to the WebSocket
+connection. Disconnecting ends that conversation; reconnecting starts a new one.
+The MCP connection is opened for each message, while the conversation history is retained.
