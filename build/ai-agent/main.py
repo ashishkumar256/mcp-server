@@ -294,7 +294,7 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                                 arguments["namespace"],
                                 arguments["pod_name"],
                             )
-                            if pod_phase == "Running":
+                            if pod_phase is None or pod_phase == "Running":
                                 skip_diagnostic = True
                                 result_text = (
                                     f"Skipped {name}: pod {arguments['pod_name']} "
