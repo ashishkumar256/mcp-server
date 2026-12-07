@@ -139,7 +139,7 @@ def get_pod_logs(
 
 @mcp.tool()
 def get_pod_events(namespace: str, pod_name: str) -> list[dict]:
-    """Get recent Kubernetes events for a pod. Use to diagnose pods that are not Running, especially scheduling, image-pull, and volume-mount problems."""
+    """Get recent Kubernetes events for a pod that is not healthy or has unready containers, especially scheduling, image-pull, and volume-mount problems."""
     result = core_v1.list_namespaced_event(
         namespace=namespace,
         field_selector=f"involvedObject.kind=Pod,involvedObject.name={pod_name}",
