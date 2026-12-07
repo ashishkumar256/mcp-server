@@ -20,7 +20,6 @@ MCP_SERVER_URL = os.getenv(
     "http://k8s-mcp-server-kubernetes-mcp-server:8000/mcp",
 )
 GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
-MAX_TOOL_ROUNDS = int(os.getenv("MAX_TOOL_ROUNDS", "8"))
 SYSTEM_PROMPT = """You are a Kubernetes operations assistant.
 Use the connected Kubernetes MCP tools to answer questions about the cluster.
 Call tools when live cluster information or an operation is required.
@@ -202,7 +201,7 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
             listed = await session.list_tools()
             groq_tools = _mcp_tools_to_groq(listed.tools)
 
-            for _ in range(MAX_TOOL_ROUNDS):
+            while True:
                 completion = await groq_client.chat.completions.create(
                     model=GROQ_MODEL,
                     messages=messages,
@@ -323,11 +322,6 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                         "content": result_text[:12000],
                     })
 
-    return (
-        "I reached the maximum number of tool-call rounds before completing the request. "
-        "Please narrow the task or split it into smaller steps.",
-        tool_history,
-    )
 
 
 @asynccontextmanager
