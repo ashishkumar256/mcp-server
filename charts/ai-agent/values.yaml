@@ -1,0 +1,52 @@
+replicaCount: 1
+
+image:
+  repository: kubernetes-ai-agent
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+nameOverride: ""
+fullnameOverride: ""
+
+service:
+  type: ClusterIP
+  port: 8001
+
+groq:
+  # Create this Secret separately; do not put the API key in values.yaml.
+  existingSecret: groq-api
+  secretKey: GROQ_API_KEY
+  model: llama-3.3-70b-versatile
+
+mcp:
+  # Assumes the MCP server is installed in the same namespace.
+  url: http://k8s-mcp-server-kubernetes-mcp-server:8000/mcp
+
+agent:
+  maxToolRounds: 8
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
