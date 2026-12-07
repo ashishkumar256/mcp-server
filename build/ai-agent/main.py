@@ -104,6 +104,43 @@ def _tool_result_text(result: Any) -> str:
     return prefix + ("\n".join(blocks) if blocks else json.dumps(result, default=str))
 
 
+def _namespaces_from_manifest(arguments: dict[str, Any]) -> list[str]:
+    """Find namespaces needed by namespaced resources in an apply request."""
+    manifest = arguments.get("manifest", "")
+    default_namespace = arguments.get("namespace", "default")
+    cluster_scoped_kinds = {
+        "Namespace", "Node", "PersistentVolume", "StorageClass",
+        "ClusterRole", "ClusterRoleBinding", "CustomResourceDefinition",
+        "PriorityClass", "RuntimeClass", "CSIDriver", "CSINode",
+        "VolumeAttachment", "MutatingWebhookConfiguration",
+        "ValidatingWebhookConfiguration", "APIService",
+    }
+    namespaces = set()
+    for document in yaml.safe_load_all(manifest):
+        if not isinstance(document, dict):
+            continue
+        kind = document.get("kind")
+        if not kind or kind in cluster_scoped_kinds:
+            continue
+        metadata = document.get("metadata") or {}
+        namespaces.add(metadata.get("namespace") or default_namespace)
+    return sorted(ns for ns in namespaces if ns and ns != "default")
+
+
+def _namespace_names(value: Any) -> set[str]:
+    """Extract namespace names from list_namespaces output."""
+    if isinstance(value, str):
+        value = _json_value(value)
+    if isinstance(value, dict):
+        value = value.get("result", value.get("namespaces", []))
+    if not isinstance(value, list):
+        return set()
+    return {
+        item["name"] for item in value
+        if isinstance(item, dict) and isinstance(item.get("name"), str)
+    }
+
+
 def _deployments_from_manifest(arguments: dict[str, Any]) -> list[dict[str, str]]:
     manifest = arguments.get("manifest", "")
     default_namespace = arguments.get("namespace", "default")
@@ -160,9 +197,51 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                     arguments: dict[str, Any] = {}
                     history_result: Any = None
                     readiness_history: list[dict[str, Any]] = []
+                    preflight_history: list[dict[str, Any]] = []
                     try:
                         arguments = json.loads(tool_call.function.arguments or "{}")
                         logger.info("Calling MCP tool %s", name)
+
+                        # Ensure target namespaces exist before applying namespaced resources.
+                        if name == "apply_manifest":
+                            for target_namespace in _namespaces_from_manifest(arguments):
+                                namespace_result = await session.call_tool("list_namespaces", {})
+                                namespace_text = _tool_result_text(namespace_result)
+                                if getattr(namespace_result, "isError", False):
+                                    raise RuntimeError(
+                                        "Could not check existing namespaces: " + namespace_text
+                                    )
+                                preflight_history.append({
+                                    "tool": "list_namespaces",
+                                    "arguments": {},
+                                    "result": _json_value(namespace_text),
+                                })
+                                existing_namespaces = _namespace_names(namespace_text)
+                                if target_namespace not in existing_namespaces:
+                                    namespace_manifest = yaml.safe_dump({
+                                        "apiVersion": "v1",
+                                        "kind": "Namespace",
+                                        "metadata": {"name": target_namespace},
+                                    }, sort_keys=False)
+                                    create_namespace = await session.call_tool(
+                                        "apply_manifest",
+                                        {"manifest": namespace_manifest, "namespace": "default"},
+                                    )
+                                    namespace_text = _tool_result_text(create_namespace)
+                                    preflight_history.append({
+                                        "tool": "apply_manifest",
+                                        "arguments": {
+                                            "manifest": namespace_manifest,
+                                            "namespace": "default",
+                                        },
+                                        "result": _json_value(namespace_text),
+                                    })
+                                    if getattr(create_namespace, "isError", False):
+                                        raise RuntimeError(
+                                            f"Could not create namespace {target_namespace}: "
+                                            + namespace_text
+                                        )
+
                         result = await session.call_tool(name, arguments)
                         result_text = _tool_result_text(result)
                         history_result = _json_value(result_text)
@@ -207,6 +286,7 @@ async def run_agent(user_message: str) -> tuple[str, list[dict[str, Any]]]:
                         logger.exception("MCP tool call failed: %s", name)
                         result_text = f"Tool execution failed: {type(exc).__name__}: {exc}"
 
+                    tool_history.extend(preflight_history)
                     tool_history.append({
                         "tool": name,
                         "arguments": arguments,
