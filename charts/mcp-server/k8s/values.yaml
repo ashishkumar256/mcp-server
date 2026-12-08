@@ -17,7 +17,7 @@ serviceAccount:
 
 service:
   type: ClusterIP
-  port: 8000
+  port: 8001
 
 # Full cluster-wide permissions. The ServiceAccount is bound to
 # the built-in cluster-admin ClusterRole when enabled.
