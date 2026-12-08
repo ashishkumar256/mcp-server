@@ -344,6 +344,7 @@ async def _call_mcp_tool(
     arguments: dict[str, Any],
     progress_handler: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     emit_started: bool = True,
+    step_number: int | None = None,
 ) -> Any:
     """Call an MCP tool and stream its result to the WebSocket client."""
     if progress_handler is not None and emit_started:
@@ -372,6 +373,7 @@ async def _call_mcp_tool(
         if progress_handler is not None:
             await progress_handler({
                 "type": "step_failed",
+                "step": step_number,
                 "tool": name,
                 "arguments": _approval_preview(name, arguments),
                 "result": f"{type(exc).__name__}: {exc}",
@@ -500,10 +502,10 @@ async def run_agent(
     current_step = 0
     step_is_open = False
 
-    async def emit_progress(event: dict[str, Any]) -> None:
+    async def emit_progress(event: dict[str, Any]) -> int | None:
         nonlocal current_step, step_is_open
         if progress_handler is None:
-            return
+            return None
 
         event_type = event.get("type")
         if event_type == "step_started":
@@ -516,10 +518,15 @@ async def run_agent(
                 "arguments": event.get("arguments", {}),
             }
         elif event_type in {"step_completed", "step_failed"}:
-            if not step_is_open:
-                current_step += 1
+            explicit_step = event.get("step")
+            if explicit_step is not None:
+                step_number = int(explicit_step)
+            else:
+                if not step_is_open:
+                    current_step += 1
+                step_number = current_step
             payload = {
-                "step": current_step,
+                "step": step_number,
                 "status": "completed" if event_type == "step_completed" else "failed",
                 "result": event.get("result"),
             }
@@ -528,6 +535,7 @@ async def run_agent(
             payload = event
 
         await progress_handler(payload)
+        return payload.get("step")
     if messages is None:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     elif not messages or messages[0].get("role") != "system":
@@ -575,8 +583,9 @@ async def run_agent(
                         # Start the step before asking for approval, so the user can
                         # see which action is pending before deciding.
                         approval_required = name not in AUTO_APPROVE_TOOLS
+                        approved_step = None
                         if approval_required:
-                            await emit_progress({
+                            approved_step = await emit_progress({
                                 "type": "step_started",
                                 "tool": name,
                                 "arguments": _approval_preview(name, arguments),
@@ -612,6 +621,7 @@ async def run_agent(
                                 if progress_handler is not None:
                                     await emit_progress({
                                         "type": "step_failed",
+                                        "step": approved_step,
                                         "tool": name,
                                         "arguments": _approval_preview(name, arguments),
                                         "result": history_result,
@@ -765,6 +775,7 @@ async def run_agent(
                             result = await _call_mcp_tool(
                                 session, name, arguments, emit_progress,
                                 emit_started=not approval_required,
+                                step_number=approved_step,
                             )
                             result_text = _tool_result_text(result)
                             history_result = _json_value(result_text)
