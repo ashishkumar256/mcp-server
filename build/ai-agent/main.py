@@ -4,7 +4,9 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from collections.abc import Awaitable, Callable
 from typing import Any
+from uuid import uuid4
 
 import yaml
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -24,6 +26,9 @@ GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 SYSTEM_PROMPT = """You are a Kubernetes operations assistant.
 Use the connected Kubernetes MCP tools to answer questions about the cluster.
 Call tools when live cluster information or an operation is required.
+The application requires user approval before executing tools, except
+wait_for_deployment_ready, get_pod_events, and get_pod_logs. If a tool is rejected,
+do not attempt to repeat the same operation or bypass approval.
 Only apply Kubernetes manifests when the user explicitly asks you to create, deploy,
 apply, or update resources. Never claim an operation succeeded unless the tool
 confirms it. Explain tool errors clearly. Do not invent cluster state.
@@ -193,6 +198,39 @@ def _public_tool_arguments(name: str, arguments: dict[str, Any]) -> dict[str, An
     return {"resources": resources}
 
 
+AUTO_APPROVE_TOOLS = {
+    "wait_for_deployment_ready",
+    "get_pod_events",
+    "get_pod_logs",
+}
+
+
+def _approval_preview(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Build a safe, concise preview without exposing manifests or credentials."""
+    preview = _public_tool_arguments(name, arguments)
+
+    def redact(value: Any) -> Any:
+        if isinstance(value, dict):
+            safe = {}
+            for key, item in value.items():
+                lowered = key.lower()
+                if (
+                    key == "manifest"
+                    or any(word in lowered for word in (
+                        "password", "secret", "token", "credential", "api_key",
+                    ))
+                ):
+                    safe[key] = "[redacted]"
+                else:
+                    safe[key] = redact(item)
+            return safe
+        if isinstance(value, list):
+            return [redact(item) for item in value]
+        return value
+
+    return redact(preview)
+
+
 def _events_have_actionable_clue(value: Any) -> bool:
     """Return True when pod events contain a warning or a known failure reason."""
     if isinstance(value, str):
@@ -318,6 +356,7 @@ def _deployments_from_manifest(arguments: dict[str, Any]) -> list[dict[str, str]
 async def run_agent(
     user_message: str,
     messages: list[dict[str, Any]] | None = None,
+    approval_handler: Callable[[str, dict[str, Any]], Awaitable[bool]] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     if groq_client is None:
         raise RuntimeError("GROQ_API_KEY is not configured")
@@ -355,6 +394,41 @@ async def run_agent(
                     preflight_history: list[dict[str, Any]] = []
                     try:
                         arguments = json.loads(tool_call.function.arguments or "{}")
+
+                        # Require explicit approval for every tool except passive diagnostics
+                        # and the automatic Deployment readiness check.
+                        if name not in AUTO_APPROVE_TOOLS:
+                            if approval_handler is None:
+                                approved = False
+                                approval_result = (
+                                    "This tool requires user approval. Use the WebSocket "
+                                    "endpoint to approve interactive tool execution."
+                                )
+                            else:
+                                approved = await approval_handler(name, arguments)
+                                approval_result = (
+                                    "User approved the tool execution."
+                                    if approved else "User rejected the tool execution."
+                                )
+
+                            if not approved:
+                                result_text = approval_result
+                                history_result = {
+                                    "approved": False,
+                                    "reason": approval_result,
+                                }
+                                tool_history.append({
+                                    "tool": name,
+                                    "arguments": _approval_preview(name, arguments),
+                                    "result": history_result,
+                                })
+                                messages.append({
+                                    "role": "tool",
+                                    "tool_call_id": tool_call.id,
+                                    "content": result_text,
+                                })
+                                continue
+
                         logger.info("Calling MCP tool %s", name)
 
                         # Ensure target namespaces exist before applying namespaced resources.
@@ -526,6 +600,8 @@ async def run_agent(
                                     "\nAutomatic Deployment readiness check: "
                                     + readiness_text
                                 )
+                    except WebSocketDisconnect:
+                        raise
                     except Exception as exc:
                         logger.exception("MCP tool call failed: %s", name)
                         result_text = f"Tool execution failed: {type(exc).__name__}: {exc}"
@@ -615,7 +691,47 @@ async def websocket_chat(websocket: WebSocket):
                 continue
 
             try:
-                answer, calls = await run_agent(user_message, messages)
+                async def request_tool_approval(
+                    tool_name: str, tool_arguments: dict[str, Any]
+                ) -> bool:
+                    approval_id = uuid4().hex
+                    await websocket.send_json({
+                        "type": "approval_required",
+                        "approval_id": approval_id,
+                        "tool": tool_name,
+                        "arguments": _approval_preview(tool_name, tool_arguments),
+                        "message": f"Approve execution of tool '{tool_name}'?",
+                    })
+
+                    while True:
+                        approval_payload = await websocket.receive_json()
+                        if not isinstance(approval_payload, dict):
+                            await websocket.send_json({
+                                "type": "approval_error",
+                                "message": "Send an approval response as a JSON object.",
+                            })
+                            continue
+                        if (
+                            approval_payload.get("type") != "approval_response"
+                            or approval_payload.get("approval_id") != approval_id
+                        ):
+                            await websocket.send_json({
+                                "type": "approval_error",
+                                "message": "Approval response type or approval_id does not match.",
+                            })
+                            continue
+                        decision = approval_payload.get("approved")
+                        if not isinstance(decision, bool):
+                            await websocket.send_json({
+                                "type": "approval_error",
+                                "message": '"approved" must be true or false.',
+                            })
+                            continue
+                        return decision
+
+                answer, calls = await run_agent(
+                    user_message, messages, request_tool_approval
+                )
                 await websocket.send_json({
                     "response": answer,
                     "model": GROQ_MODEL,
