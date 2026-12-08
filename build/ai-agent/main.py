@@ -493,7 +493,7 @@ def _deployments_from_manifest(arguments: dict[str, Any]) -> list[dict[str, str]
 async def run_agent(
     user_message: str,
     messages: list[dict[str, Any]] | None = None,
-    approval_handler: Callable[[str, dict[str, Any]], Awaitable[bool]] | None = None,
+    approval_handler: Callable[[str, dict[str, Any], int | None], Awaitable[bool]] | None = None,
     progress_handler: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     if groq_client is None:
@@ -535,7 +535,10 @@ async def run_agent(
         else:
             payload = event
 
-        await progress_handler(payload)
+        # For approval-required tools, the step number is shown in the approval
+        # prompt instead of emitting a separate step_started JSON event.
+        if not (event_type == "step_started" and event.get("approval_prompt")):
+            await progress_handler(payload)
         return payload.get("step")
     if messages is None:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -590,6 +593,7 @@ async def run_agent(
                                 "type": "step_started",
                                 "tool": name,
                                 "arguments": _approval_preview(name, arguments),
+                                "approval_prompt": True,
                             })
 
                         # Require explicit approval for every tool except passive diagnostics
@@ -603,7 +607,7 @@ async def run_agent(
                                 )
                             else:
                                 logger.info("Waiting for user approval for MCP tool %s", name)
-                                approved = await approval_handler(name, arguments)
+                                approved = await approval_handler(name, arguments, approved_step)
                                 logger.info(
                                     "User approval response received for MCP tool %s: %s",
                                     name, "approved" if approved else "rejected",
@@ -911,7 +915,7 @@ async def websocket_chat(websocket: WebSocket):
 
             try:
                 async def request_tool_approval(
-                    tool_name: str, tool_arguments: dict[str, Any]
+                    tool_name: str, tool_arguments: dict[str, Any], step_number: int | None
                 ) -> bool:
                     approval_id = uuid4().hex
                     logger.info("Sending approval prompt for %s", tool_name)
@@ -930,7 +934,8 @@ async def websocket_chat(websocket: WebSocket):
                         + json.dumps(safe_arguments, ensure_ascii=False) + "]"
                     )
                     await websocket.send_text(
-                        f"[Action] {action_descriptions.get(tool_name, 'Execute this Kubernetes operation.')}"
+                        f"[Action: {step_number}] "
+                        f"{action_descriptions.get(tool_name, 'Execute this Kubernetes operation.')}"
                     )
                     await websocket.send_text("Approve this action? [y/n]:")
                     logger.info("Approval prompt sent for %s", tool_name)
