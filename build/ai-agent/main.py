@@ -271,7 +271,7 @@ async def _call_mcp_tool(
         })
 
     try:
-        result = await _call_mcp_tool(session, name, arguments, progress_handler)
+        result = await session.call_tool(name, arguments)
         raw_result = _json_value(_tool_result_text(result))
         is_error = bool(getattr(result, "isError", False))
         if progress_handler is not None:
@@ -612,7 +612,7 @@ async def run_agent(
                                 history_result = diagnostic_results
 
                         if not skip_diagnostic and name not in {"get_pod_logs", "get_pod_events"}:
-                            result = await session.call_tool(name, arguments)
+                            result = await _call_mcp_tool(session, name, arguments, progress_handler)
                             result_text = _tool_result_text(result)
                             history_result = _json_value(result_text)
 
