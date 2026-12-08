@@ -760,13 +760,13 @@ async def websocket_chat(websocket: WebSocket):
                     tool_name: str, tool_arguments: dict[str, Any]
                 ) -> bool:
                     approval_id = uuid4().hex
-                    # Keep approval prompts as plain text so they are distinct
-                    # from JSON task messages and tool-result events.
-                    # Send separate text frames so websocat displays each
-                    # prompt line clearly, with a blank line before each approval.
-                    await websocket.send_text("\n[Approval Required]")
-                    await websocket.send_text(f"[Tool] {tool_name}")
-                    await websocket.send_text("Approve this action? [y/n]:")
+                    # Keep the complete approval prompt in one text frame.
+                    # Embedded newlines avoid websocat's frame-separator spacing.
+                    await websocket.send_text(
+                        f"\n\n[Approval Required]\n"
+                        f"[Tool] {tool_name}\n"
+                        "Approve this action? [y/n]:"
+                    )
 
                     while True:
                         raw_response = await websocket.receive_text()
