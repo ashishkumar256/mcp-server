@@ -132,15 +132,16 @@ When approval is needed, the server sends a message similar to:
 }
 ```
 
-Reply in the same WebSocket connection, using the exact approval ID:
+For interactive terminal use, simply type `y` to approve or `n` to reject.
+You can also send a structured response using the exact approval ID:
 
 ```json
 {"type":"approval_response","approval_id":"unique-request-id","approved":true}
 ```
 
-Set `approved` to `false` to reject the action. The agent will receive the
-decision and continue its response without executing the rejected tool. Approval
-previews hide manifest contents and redact credential-like values.
+Set `approved` to `false` to reject the action. The agent receives the decision
+and continues its response without executing a rejected tool. Approval previews
+hide manifest contents and redact credential-like values.
 
 The HTTP `/chat` endpoint cannot pause for interactive approval. Tool calls that
 require approval are therefore rejected on that endpoint; use `/ws/chat` for
