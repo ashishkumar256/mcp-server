@@ -111,7 +111,8 @@ The MCP connection is opened for each message, while the conversation history is
 
 During `/ws/chat`, the agent streams progress messages as MCP tools execute. Each tool
 call produces a `step_started` event followed by either `step_completed` or `step_failed`.
-The result field contains the raw MCP tool result, decoded as JSON when possible.
+The result field contains a concise LLM-generated summary of the MCP tool result. The agent
+still uses the full tool result internally for its next reasoning step.
 
 Example event:
 
@@ -133,8 +134,8 @@ Example event:
 
 Progress is streamed for regular tool calls and internal calls such as namespace checks,
 pod-health checks, event/log diagnostics, and automatic Deployment readiness checks.
-The final model response is sent separately as a `final_response` event. Manifest contents
-and credential-like values are not included in progress arguments.
+No separate final-response event is sent; the streamed step results provide the progress
+output. Manifest contents and credential-like values are not included in progress arguments.
 
 ## Interactive tool approval
 
