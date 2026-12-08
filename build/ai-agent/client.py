@@ -40,14 +40,13 @@ async def run(uri: str) -> None:
 
             while True:
                 raw_event = await websocket.recv()
-                if isinstance(raw_event, str) and raw_event.startswith("[Approval Required]"):
+                if isinstance(raw_event, str) and raw_event.lstrip().startswith("[Approval Required]"):
+                    tool_line = await websocket.recv()
+                    prompt_line = await websocket.recv()
                     print()
-                    print(raw_event)
-                    tool_line = next(
-                        (line for line in raw_event.splitlines() if line.startswith("[Tool] ")),
-                        "[Tool] unknown",
-                    )
-                    tool = tool_line.removeprefix("[Tool] ").strip()
+                    print(raw_event.strip())
+                    print(tool_line)
+                    print(prompt_line)
                     while True:
                         decision = input("Your decision [y/n]: ").strip().lower()
                         if decision in {"y", "yes"}:
