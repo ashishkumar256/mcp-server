@@ -1,7 +1,6 @@
 # Kubernetes AI Agent
 
-An HTTP AI agent that uses the Kubernetes MCP server for all cluster interactions.
-It does not import or use the Kubernetes Python client.
+An HTTP AI agent that connects to separate Kubernetes and GitHub MCP servers. It does not import or use the Kubernetes Python client.
 
 ## Architecture
 
@@ -9,16 +8,16 @@ It does not import or use the Kubernetes Python client.
 User / API client
       |
       v
-Kubernetes AI Agent (FastAPI + Groq)
-      |  MCP Streamable HTTP
-      v
-Kubernetes MCP Server
-      |
-      v
-Kubernetes API
+AI Agent (FastAPI + Groq, port 8000)
+      |                       |
+      | MCP :8001             | MCP :8082
+      v                       v
+Kubernetes MCP          Custom GitHub MCP
+      |                       |
+Kubernetes API           GitHub REST API
 ```
 
-The agent discovers MCP tools at runtime, exposes their schemas to the Groq model,
+The agent connects to both MCP servers, discovers their tools at runtime, exposes the combined schemas to the Groq model,
 executes requested tool calls through an MCP client session, and returns the model's
 final response together with a tool-call trace.
 
@@ -28,7 +27,8 @@ final response together with a tool-call trace.
 |---|---|---|
 | `GROQ_API_KEY` | Required | Groq API key |
 | `GROQ_MODEL` | `llama-3.3-70b-versatile` | Groq chat model |
-| `MCP_SERVER_URL` | `http://k8s-mcp-server-kubernetes-mcp-server:8000/mcp` | MCP Streamable HTTP endpoint |
+| `MCP_K8S_URL` | `http://k8s-mcp-server:8001/mcp` | Kubernetes MCP endpoint |
+| `MCP_GITHUB_URL` | `http://github-mcp-server:8082/mcp` | Custom GitHub MCP endpoint |
 | `MAX_TOOL_ROUNDS` | `8` | Maximum agent tool-call rounds |
 
 ## Run locally
@@ -42,21 +42,23 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 export GROQ_API_KEY="your-groq-api-key"
-export MCP_SERVER_URL="http://localhost:8000/mcp"
-uvicorn main:app --host 0.0.0.0 --port 8001
+export MCP_K8S_URL="http://localhost:8001/mcp"
+export MCP_GITHUB_URL="http://localhost:8082/mcp"
+uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-The MCP server must be reachable at `MCP_SERVER_URL`. For a cluster-local MCP server,
-use kubectl port-forward from another terminal:
+Both MCP servers must be reachable at their configured URLs. For local development,
+port-forward each service from another terminal:
 
 ```bash
-kubectl -n ai port-forward svc/k8s-mcp-server-kubernetes-mcp-server 8000:8000
+kubectl -n ai port-forward svc/k8s-mcp-server 8001:8001
+kubectl -n ai port-forward svc/github-mcp-server 8082:8082
 ```
 
 ## Send a request
 
 ```bash
-curl -X POST http://localhost:8001/chat \
+curl -X POST http://localhost:8000/chat \
   -H 'Content-Type: application/json' \
   -d '{"message":"List pods in the ai namespace and summarize their status."}'
 ```
@@ -64,7 +66,7 @@ curl -X POST http://localhost:8001/chat \
 Example deployment request:
 
 ```bash
-curl -X POST http://localhost:8001/chat \
+curl -X POST http://localhost:8000/chat \
   -H 'Content-Type: application/json' \
   -d '{"message":"Apply an Nginx Deployment with 2 replicas in the test namespace."}'
 ```
@@ -89,7 +91,7 @@ Later questions can refer to namespaces, pods, or other details discussed earlie
 Connect with `websocat`:
 
 ```bash
-websocat ws://localhost:8001/ws/chat
+websocat ws://localhost:8000/ws/chat
 ```
 
 Then send messages one at a time:
@@ -165,7 +167,7 @@ python client.py
 To connect to a different agent endpoint:
 
 ```bash
-python client.py --url ws://localhost:8001/ws/chat
+python client.py --url ws://localhost:8000/ws/chat
 ```
 
 Enter the deployment request once. The client will display each tool, ask for
