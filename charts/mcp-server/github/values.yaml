@@ -5,8 +5,8 @@ image:
   tag: "latest"
   pullPolicy: IfNotPresent
 
-nameOverride: ""
-fullnameOverride: ""
+nameOverride: "github-mcp-server"
+fullnameOverride: "github-mcp-server"
 
 service:
   type: ClusterIP
