@@ -165,6 +165,75 @@ def _tool_result_text(result: Any) -> str:
             blocks.append(str(item))
     return prefix + ("\n".join(blocks) if blocks else json.dumps(result, default=str))
 
+def _redact_result(value: Any) -> Any:
+    """Remove sensitive fields before sending tool output to the summarization LLM."""
+    sensitive_words = ("password", "secret", "token", "credential", "api_key", "authorization")
+    if isinstance(value, dict):
+        return {
+            key: "[redacted]" if any(word in str(key).lower() for word in sensitive_words)
+            else _redact_result(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_result(item) for item in value]
+    return value
+
+
+async def _summarize_tool_result(
+    name: str,
+    arguments: dict[str, Any],
+    result: Any,
+    is_error: bool = False,
+) -> str:
+    """Turn a raw MCP result into a concise, user-facing progress update."""
+    if groq_client is None:
+        return "The tool completed." if not is_error else "The tool reported an error."
+
+    safe_result = _redact_result(result)
+    result_text = json.dumps(safe_result, default=str)
+    if len(result_text) > 8000:
+        result_text = result_text[:8000] + "... [truncated]"
+
+    prompt = {
+        "tool": name,
+        "arguments": _approval_preview(name, arguments),
+        "status": "failed" if is_error else "completed",
+        "result": result_text,
+    }
+    try:
+        completion = await groq_client.chat.completions.create(
+            model=GROQ_MODEL,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "You convert Kubernetes MCP tool results into concise progress updates "
+                        "for a user. Use one or two plain-language sentences. State only facts "
+                        "supported by the result. Do not expose raw JSON, credentials, secrets, "
+                        "or manifest content. Never output YAML. If the result is a list, report "
+                        "the useful findings rather than dumping every item. If the tool failed, "
+                        "explain the failure without claiming success."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": json.dumps(prompt, default=str),
+                },
+            ],
+            temperature=0.2,
+        )
+        summary = (completion.choices[0].message.content or "").strip()
+        if summary:
+            return summary
+        logger.warning("LLM returned an empty progress summary for MCP tool %s", name)
+    except Exception:
+        logger.exception("Could not generate LLM progress summary for MCP tool %s", name)
+
+    return (
+        f"{name} reported an error. See the final response for details."
+        if is_error else f"{name} completed successfully."
+    )
+
 
 def _namespaces_from_manifest(arguments: dict[str, Any]) -> list[str]:
     """Find namespaces needed by namespaced resources in an apply request."""
@@ -288,11 +357,14 @@ async def _call_mcp_tool(
         raw_result = _json_value(_tool_result_text(result))
         is_error = bool(getattr(result, "isError", False))
         if progress_handler is not None:
+            summary = await _summarize_tool_result(
+                name, arguments, raw_result, is_error=is_error
+            )
             await progress_handler({
                 "type": "step_failed" if is_error else "step_completed",
                 "tool": name,
                 "arguments": _approval_preview(name, arguments),
-                "result": raw_result,
+                "result": summary,
             })
         return result
     except Exception as exc:
