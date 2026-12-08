@@ -364,6 +364,7 @@ async def _call_mcp_tool(
             )
             await progress_handler({
                 "type": "step_failed" if is_error else "step_completed",
+                "step": step_number,
                 "tool": name,
                 "arguments": _approval_preview(name, arguments),
                 "result": summary,
