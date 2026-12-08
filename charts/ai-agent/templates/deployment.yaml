@@ -24,7 +24,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http
-              containerPort: 8001
+              containerPort: 8000
               protocol: TCP
           env:
             - name: GROQ_API_KEY
@@ -34,8 +34,10 @@ spec:
                   key: GROQ_API_KEY
             - name: GROQ_MODEL
               value: {{ .Values.groq.model | quote }}
-            - name: MCP_SERVER_URL
-              value: {{ .Values.mcp.url | quote }}
+            - name: MCP_K8S_URL
+              value: {{ .Values.mcp.k8s | quote }}
+            - name: MCP_GITHUB_URL
+              value: {{ .Values.mcp.github | quote }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           volumeMounts:
