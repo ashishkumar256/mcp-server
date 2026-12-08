@@ -982,7 +982,18 @@ async def websocket_chat(websocket: WebSocket):
                         return decision
 
                 async def send_progress(event: dict[str, Any]) -> None:
-                    await websocket.send_json(event)
+                    status = event.get("status")
+                    if status in {"completed", "failed"}:
+                        result = json.dumps(
+                            event.get("result", ""),
+                            ensure_ascii=False,
+                        )
+                        await websocket.send_text(
+                            f"[Action: {event.get('step')}, "
+                            f"Status: {status}, Result: {result}]"
+                        )
+                    else:
+                        await websocket.send_json(event)
 
                 await run_agent(
                     user_message,
