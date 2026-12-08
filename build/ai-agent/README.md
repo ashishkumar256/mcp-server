@@ -141,36 +141,18 @@ and credential-like values are not included in progress arguments.
 The WebSocket endpoint asks for approval before executing every MCP tool except
 `wait_for_deployment_ready`, `get_pod_events`, and `get_pod_logs`.
 
-When approval is needed, the server sends a message similar to:
+When approval is needed, the server sends a **plain-text** prompt:
 
-```json
-{
-  "type": "approval_required",
-  "approval_id": "unique-request-id",
-  "tool": "apply_manifest",
-  "arguments": {
-    "resources": [
-      {
-        "kind": "Deployment",
-        "name": "nginx",
-        "namespace": "default"
-      }
-    ]
-  },
-  "message": "Approve execution of tool 'apply_manifest'?"
-}
+```text
+[Approval Required]
+[Tool] apply_manifest
+Approve tool action 'apply_manifest'? [y/n]:
 ```
 
-For interactive terminal use, simply type `y` to approve or `n` to reject.
-You can also send a structured response using the exact approval ID:
-
-```json
-{"type":"approval_response","approval_id":"unique-request-id","approved":true}
-```
-
-Set `approved` to `false` to reject the action. The agent receives the decision
-and continues its response without executing a rejected tool. Approval previews
-hide manifest contents and redact credential-like values.
+Reply with `y` to approve or `n` to reject directly on the WebSocket
+connection. Tool progress, tool results, and final responses continue to use
+JSON messages. Approval previews hide manifest contents and redact
+credential-like values.
 
 The HTTP `/chat` endpoint cannot pause for interactive approval. Tool calls that
 require approval are therefore rejected on that endpoint; use `/ws/chat` for
