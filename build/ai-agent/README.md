@@ -29,7 +29,6 @@ final response together with a tool-call trace.
 | `GROQ_MODEL` | `llama-3.3-70b-versatile` | Groq chat model |
 | `MCP_K8S_URL` | `http://k8s-mcp-server:8001/mcp` | Kubernetes MCP endpoint |
 | `MCP_GITHUB_URL` | `http://github-mcp-server:8082/mcp` | Custom GitHub MCP endpoint |
-| `MAX_TOOL_ROUNDS` | `8` | Maximum agent tool-call rounds |
 
 ## Run locally
 
