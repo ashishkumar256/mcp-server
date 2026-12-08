@@ -517,12 +517,6 @@ async def run_agent(
                     "Requesting Groq completion (model=%s, messages=%s, tools=%s)",
                     GROQ_MODEL, len(messages), len(groq_tools),
                 )
-                if progress_handler is not None:
-                    await progress_handler({
-                        "type": "agent_status",
-                        "status": "thinking",
-                        "message": "Analyzing the request and selecting the next action.",
-                    })
                 completion = await _create_completion_with_retry(messages, groq_tools)
                 assistant_message = completion.choices[0].message
                 tool_call_count = len(assistant_message.tool_calls or [])
