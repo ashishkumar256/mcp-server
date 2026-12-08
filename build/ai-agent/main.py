@@ -760,13 +760,13 @@ async def websocket_chat(websocket: WebSocket):
                     tool_name: str, tool_arguments: dict[str, Any]
                 ) -> bool:
                     approval_id = uuid4().hex
-                    await websocket.send_json({
-                        "type": "approval_required",
-                        "approval_id": approval_id,
-                        "tool": tool_name,
-                        "arguments": _approval_preview(tool_name, tool_arguments),
-                        "message": f"Approve execution of tool '{tool_name}'?",
-                    })
+                    # Keep approval prompts as plain text so they are distinct
+                    # from JSON task messages and tool-result events.
+                    await websocket.send_text(
+                        "[Approval Required]\\n"
+                        f"[Tool] {tool_name}\\n"
+                        f"Approve tool action '{tool_name}'? [y/n]: "
+                    )
 
                     while True:
                         raw_response = await websocket.receive_text()
@@ -778,10 +778,7 @@ async def websocket_chat(websocket: WebSocket):
                                 return True
                             if decision_text in {"n", "no"}:
                                 return False
-                            await websocket.send_json({
-                                "type": "approval_error",
-                                "message": "Reply with y/n or send the approval_response JSON.",
-                            })
+                            await websocket.send_text("Please reply with y or n.")
                             continue
 
                         if not isinstance(approval_payload, dict):
