@@ -979,18 +979,12 @@ async def websocket_chat(websocket: WebSocket):
                 async def send_progress(event: dict[str, Any]) -> None:
                     await websocket.send_json(event)
 
-                answer, calls = await run_agent(
+                await run_agent(
                     user_message,
                     messages,
                     request_tool_approval,
                     send_progress,
                 )
-                await websocket.send_json({
-                    "type": "final_response",
-                    "response": answer,
-                    "model": GROQ_MODEL,
-                    "tool_calls": calls,
-                })
             except WebSocketDisconnect:
                 raise
             except BaseExceptionGroup as exc:
