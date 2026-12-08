@@ -791,12 +791,11 @@ async def websocket_chat(websocket: WebSocket):
                     tool_name: str, tool_arguments: dict[str, Any]
                 ) -> bool:
                     approval_id = uuid4().hex
-                    # Send an empty frame first to create a visible blank line
-                    # in websocat, then send each prompt line separately.
-                    await websocket.send_text("")
+                    logger.info("Sending approval prompt for %s", tool_name)
                     await websocket.send_text("[Approval Required]")
                     await websocket.send_text(f"[Tool] {tool_name}")
                     await websocket.send_text("Approve this action? [y/n]:")
+                    logger.info("Approval prompt sent for %s", tool_name)
 
                     while True:
                         raw_response = await websocket.receive_text()
