@@ -175,3 +175,28 @@ hide manifest contents and redact credential-like values.
 The HTTP `/chat` endpoint cannot pause for interactive approval. Tool calls that
 require approval are therefore rejected on that endpoint; use `/ws/chat` for
 interactive operations.
+
+## Human-friendly terminal client
+
+The WebSocket API streams structured JSON events. For a terminal experience similar
+to the interactive agent session in the reference project, use `client.py`. It
+formats tool calls and raw MCP results as readable `[Tool]` and `[Result]` blocks,
+and prompts for `y/n` approval automatically.
+
+Start the agent API in one terminal, then run this client from `build/ai-agent`
+in another terminal:
+
+```bash
+pip install -r requirements.txt
+python client.py
+```
+
+To connect to a different agent endpoint:
+
+```bash
+python client.py --url ws://localhost:8001/ws/chat
+```
+
+Enter the deployment request once. The client will display each tool, ask for
+approval when required, print the raw MCP result, and continue receiving events
+until the agent sends its final response. Type `/exit` to end the session.
