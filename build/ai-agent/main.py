@@ -256,11 +256,53 @@ def _events_have_actionable_clue(value: Any) -> bool:
     return False
 
 
+async def _call_mcp_tool(
+    session: ClientSession,
+    name: str,
+    arguments: dict[str, Any],
+    progress_handler: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+) -> Any:
+    """Call an MCP tool and stream its raw result to the WebSocket client."""
+    if progress_handler is not None:
+        await progress_handler({
+            "type": "step_started",
+            "tool": name,
+            "arguments": _approval_preview(name, arguments),
+        })
+
+    try:
+        result = await _call_mcp_tool(session, name, arguments, progress_handler)
+        raw_result = _json_value(_tool_result_text(result))
+        is_error = bool(getattr(result, "isError", False))
+        if progress_handler is not None:
+            await progress_handler({
+                "type": "step_failed" if is_error else "step_completed",
+                "tool": name,
+                "arguments": _approval_preview(name, arguments),
+                "result": raw_result,
+            })
+        return result
+    except Exception as exc:
+        if progress_handler is not None:
+            await progress_handler({
+                "type": "step_failed",
+                "tool": name,
+                "arguments": _approval_preview(name, arguments),
+                "result": f"{type(exc).__name__}: {exc}",
+            })
+        raise
+
+
 async def _pod_health(
-    session: ClientSession, namespace: str, pod_name: str
+    session: ClientSession,
+    namespace: str,
+    pod_name: str,
+    progress_handler: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> dict[str, Any] | None:
     """Read pod phase and container readiness before allowing diagnostics."""
-    result = await session.call_tool("list_pods", {"namespace": namespace})
+    result = await _call_mcp_tool(
+        session, "list_pods", {"namespace": namespace}, progress_handler
+    )
     if getattr(result, "isError", False):
         raise RuntimeError("Could not check pod health before diagnostics")
     value = _json_value(_tool_result_text(result))
@@ -273,9 +315,14 @@ async def _pod_health(
     return None
 
 
-async def _pod_phase(session: ClientSession, namespace: str, pod_name: str) -> str | None:
+async def _pod_phase(
+    session: ClientSession,
+    namespace: str,
+    pod_name: str,
+    progress_handler: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+) -> str | None:
     """Read the current pod phase."""
-    pod = await _pod_health(session, namespace, pod_name)
+    pod = await _pod_health(session, namespace, pod_name, progress_handler)
     return pod.get("phase") if pod else None
 
 
@@ -305,10 +352,11 @@ async def _wait_until_not_container_creating(
     pod_name: str,
     timeout_seconds: int = 180,
     poll_interval_seconds: int = 5,
+    progress_handler: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> dict[str, Any] | None:
     """Poll container waiting reasons while any container remains ContainerCreating."""
     deadline = asyncio.get_running_loop().time() + timeout_seconds
-    pod = await _pod_health(session, namespace, pod_name)
+    pod = await _pod_health(session, namespace, pod_name, progress_handler)
     while _pod_is_container_creating(pod):
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
@@ -318,7 +366,7 @@ async def _wait_until_not_container_creating(
             )
             break
         await asyncio.sleep(min(poll_interval_seconds, remaining))
-        pod = await _pod_health(session, namespace, pod_name)
+        pod = await _pod_health(session, namespace, pod_name, progress_handler)
     return pod
 
 
@@ -357,6 +405,7 @@ async def run_agent(
     user_message: str,
     messages: list[dict[str, Any]] | None = None,
     approval_handler: Callable[[str, dict[str, Any]], Awaitable[bool]] | None = None,
+    progress_handler: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     if groq_client is None:
         raise RuntimeError("GROQ_API_KEY is not configured")
@@ -434,7 +483,7 @@ async def run_agent(
                         # Ensure target namespaces exist before applying namespaced resources.
                         if name == "apply_manifest":
                             for target_namespace in _namespaces_from_manifest(arguments):
-                                namespace_result = await session.call_tool("list_namespaces", {})
+                                namespace_result = await _call_mcp_tool(session, "list_namespaces", {}, progress_handler)
                                 namespace_text = _tool_result_text(namespace_result)
                                 if getattr(namespace_result, "isError", False):
                                     raise RuntimeError(
@@ -452,9 +501,11 @@ async def run_agent(
                                         "kind": "Namespace",
                                         "metadata": {"name": target_namespace},
                                     }, sort_keys=False)
-                                    create_namespace = await session.call_tool(
+                                    create_namespace = await _call_mcp_tool(
+                                        session,
                                         "apply_manifest",
                                         {"manifest": namespace_manifest, "namespace": "default"},
+                                        progress_handler,
                                     )
                                     namespace_text = _tool_result_text(create_namespace)
                                     preflight_history.append({
@@ -475,7 +526,7 @@ async def run_agent(
                         if name in {"get_pod_logs", "get_pod_events"}:
                             namespace = arguments["namespace"]
                             pod_name = arguments["pod_name"]
-                            pod_status = await _pod_health(session, namespace, pod_name)
+                            pod_status = await _pod_health(session, namespace, pod_name, progress_handler)
                             pod_phase = pod_status.get("phase") if pod_status else None
 
                             if _pod_is_container_creating(pod_status):
@@ -485,6 +536,7 @@ async def run_agent(
                                 )
                                 pod_status = await _wait_until_not_container_creating(
                                     session, namespace, pod_name,
+                                    progress_handler=progress_handler,
                                 )
                                 pod_phase = pod_status.get("phase") if pod_status else None
 
@@ -524,7 +576,7 @@ async def run_agent(
                                     "namespace": namespace,
                                     "pod_name": pod_name,
                                 }
-                                events = await session.call_tool("get_pod_events", event_args)
+                                events = await _call_mcp_tool(session, "get_pod_events", event_args, progress_handler)
                                 events_text = _tool_result_text(events)
                                 events_value = _json_value(events_text)
                                 diagnostic_results = {"get_pod_events": events_value}
@@ -540,7 +592,7 @@ async def run_agent(
                                         **event_args,
                                         "tail_lines": 100,
                                     }
-                                    logs = await session.call_tool("get_pod_logs", logs_args)
+                                    logs = await _call_mcp_tool(session, "get_pod_logs", logs_args, progress_handler)
                                     logs_text = _tool_result_text(logs)
                                     logs_value = _json_value(logs_text)
                                     diagnostic_results["get_pod_logs"] = logs_value
@@ -579,9 +631,11 @@ async def run_agent(
                                         deployment["namespace"],
                                         deployment["deployment_name"],
                                     )
-                                    readiness = await session.call_tool(
+                                    readiness = await _call_mcp_tool(
+                                        session,
                                         "wait_for_deployment_ready",
                                         readiness_args,
+                                        progress_handler,
                                     )
                                     readiness_text = _tool_result_text(readiness)
                                 except Exception as readiness_exc:
@@ -743,10 +797,17 @@ async def websocket_chat(websocket: WebSocket):
                             continue
                         return decision
 
+                async def send_progress(event: dict[str, Any]) -> None:
+                    await websocket.send_json(event)
+
                 answer, calls = await run_agent(
-                    user_message, messages, request_tool_approval
+                    user_message,
+                    messages,
+                    request_tool_approval,
+                    send_progress,
                 )
                 await websocket.send_json({
+                    "type": "final_response",
                     "response": answer,
                     "model": GROQ_MODEL,
                     "tool_calls": calls,
