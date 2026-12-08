@@ -470,6 +470,13 @@ async def run_agent(
                                     "approved": False,
                                     "reason": approval_result,
                                 }
+                                if progress_handler is not None:
+                                    await progress_handler({
+                                        "type": "step_failed",
+                                        "tool": name,
+                                        "arguments": _approval_preview(name, arguments),
+                                        "result": history_result,
+                                    })
                                 tool_history.append({
                                     "tool": name,
                                     "arguments": _approval_preview(name, arguments),
