@@ -1,3 +1,6 @@
+{{- if and (not .Values.credentials.githubToken) (not .Values.credentials.existingSecret) }}
+{{- fail "Set credentials.githubToken or credentials.existingSecret" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
