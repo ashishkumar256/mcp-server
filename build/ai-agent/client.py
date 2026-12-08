@@ -120,8 +120,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Interactive Kubernetes AI Agent terminal client")
     parser.add_argument(
         "--url",
-        default=os.getenv("AI_AGENT_WS_URL", "ws://localhost:8001/ws/chat"),
-        help="Agent WebSocket URL (default: ws://localhost:8001/ws/chat)",
+        default=os.getenv("AI_AGENT_WS_URL", "ws://localhost:8000/ws/chat"),
+        help="Agent WebSocket URL (default: ws://localhost:8000/ws/chat)",
     )
     args = parser.parse_args()
     try:
