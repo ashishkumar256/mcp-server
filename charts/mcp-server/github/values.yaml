@@ -1,7 +1,7 @@
 replicaCount: 1
 
 image:
-  repository: ghcr.io/github/github-mcp-server
+  repository: ghcr.io/ashishkumar256/custom-github-mcp-server
   tag: "latest"
   pullPolicy: IfNotPresent
 
@@ -13,15 +13,10 @@ service:
   port: 8082
 
 credentials:
-  # Set with --set credentials.githubToken=... or use an existing Secret.
+  # Prefer an existing Secret for production.
   githubToken: ""
   existingSecret: ""
   secretKey: githubToken
-
-server:
-  # Optional comma-separated GitHub MCP toolsets, e.g. "repos,issues,pull_requests".
-  toolsets: ""
-  readOnly: false
 
 resources:
   requests:
