@@ -107,6 +107,35 @@ Conversation history is held in application memory and is isolated to the WebSoc
 connection. Disconnecting ends that conversation; reconnecting starts a new one.
 The MCP connection is opened for each message, while the conversation history is retained.
 
+## WebSocket step-by-step progress
+
+During `/ws/chat`, the agent streams progress messages as MCP tools execute. Each tool
+call produces a `step_started` event followed by either `step_completed` or `step_failed`.
+The result field contains the raw MCP tool result, decoded as JSON when possible.
+
+Example event:
+
+```json
+{
+  "type": "step_completed",
+  "tool": "list_namespaces",
+  "arguments": {},
+  "result": {
+    "result": [
+      {
+        "name": "default",
+        "status": "Active"
+      }
+    ]
+  }
+}
+```
+
+Progress is streamed for regular tool calls and internal calls such as namespace checks,
+pod-health checks, event/log diagnostics, and automatic Deployment readiness checks.
+The final model response is sent separately as a `final_response` event. Manifest contents
+and credential-like values are not included in progress arguments.
+
 ## Interactive tool approval
 
 The WebSocket endpoint asks for approval before executing every MCP tool except
