@@ -644,7 +644,7 @@ async def run_agent(
                                         session,
                                         "apply_manifest",
                                         {"manifest": namespace_manifest, "namespace": "default"},
-                                        progress_handler,
+                                        emit_progress,
                                     )
                                     namespace_text = _tool_result_text(create_namespace)
                                     preflight_history.append({
@@ -774,7 +774,7 @@ async def run_agent(
                                         session,
                                         "wait_for_deployment_ready",
                                         readiness_args,
-                                        progress_handler,
+                                        emit_progress,
                                     )
                                     readiness_text = _tool_result_text(readiness)
                                 except Exception as readiness_exc:
