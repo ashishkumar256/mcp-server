@@ -737,6 +737,8 @@ async def websocket_chat(websocket: WebSocket):
                     "model": GROQ_MODEL,
                     "tool_calls": calls,
                 })
+            except WebSocketDisconnect:
+                raise
             except Exception as exc:
                 logger.exception("WebSocket agent turn failed")
                 await websocket.send_json({
