@@ -930,12 +930,12 @@ async def websocket_chat(websocket: WebSocket):
                         "wait_for_deployment_ready": "Wait for the requested Deployment to become ready.",
                     }
                     await websocket.send_text(
-                        "[Tool: " + tool_name + ", Arguments: "
-                        + json.dumps(safe_arguments, ensure_ascii=False) + "]"
-                    )
-                    await websocket.send_text(
                         f"[Action: {step_number}] "
                         f"{action_descriptions.get(tool_name, 'Execute this Kubernetes operation.')}"
+                    )
+                    await websocket.send_text(
+                        "[Tool: " + tool_name + ", Arguments: "
+                        + json.dumps(safe_arguments, ensure_ascii=False) + "]"
                     )
                     await websocket.send_text("Approve this action? [y/n]:")
                     logger.info("Approval prompt sent for %s", tool_name)
