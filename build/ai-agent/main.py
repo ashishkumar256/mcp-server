@@ -704,7 +704,21 @@ async def websocket_chat(websocket: WebSocket):
                     })
 
                     while True:
-                        approval_payload = await websocket.receive_json()
+                        raw_response = await websocket.receive_text()
+                        try:
+                            approval_payload = json.loads(raw_response)
+                        except json.JSONDecodeError:
+                            decision_text = raw_response.strip().lower()
+                            if decision_text in {"y", "yes"}:
+                                return True
+                            if decision_text in {"n", "no"}:
+                                return False
+                            await websocket.send_json({
+                                "type": "approval_error",
+                                "message": "Reply with y/n or send the approval_response JSON.",
+                            })
+                            continue
+
                         if not isinstance(approval_payload, dict):
                             await websocket.send_json({
                                 "type": "approval_error",
