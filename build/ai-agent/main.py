@@ -760,9 +760,9 @@ async def websocket_chat(websocket: WebSocket):
                     tool_name: str, tool_arguments: dict[str, Any]
                 ) -> bool:
                     approval_id = uuid4().hex
-                    # Send each prompt line as its own text frame.
-                    # websocat converts embedded newlines inside a frame to spaces,
-                    # but prints separate frames on separate terminal lines.
+                    # Send an empty frame first to create a visible blank line
+                    # in websocat, then send each prompt line separately.
+                    await websocket.send_text("")
                     await websocket.send_text("[Approval Required]")
                     await websocket.send_text(f"[Tool] {tool_name}")
                     await websocket.send_text("Approve this action? [y/n]:")
@@ -773,6 +773,10 @@ async def websocket_chat(websocket: WebSocket):
                             approval_payload = json.loads(raw_response)
                         except json.JSONDecodeError:
                             decision_text = raw_response.strip().lower()
+                            # Ignore empty frames/lines (for example, an extra
+                            # Enter from the terminal) without showing an error.
+                            if not decision_text:
+                                continue
                             if decision_text in {"y", "yes"}:
                                 return True
                             if decision_text in {"n", "no"}:
