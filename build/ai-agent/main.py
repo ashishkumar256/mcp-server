@@ -18,6 +18,15 @@ from pydantic import BaseModel, Field
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("k8s-ai-agent")
 
+
+def _contains_websocket_disconnect(exc: BaseException) -> bool:
+    """Return True when a WebSocketDisconnect is nested in an exception group."""
+    if isinstance(exc, WebSocketDisconnect):
+        return True
+    if isinstance(exc, BaseExceptionGroup):
+        return any(_contains_websocket_disconnect(child) for child in exc.exceptions)
+    return False
+
 MCP_SERVER_URL = os.getenv(
     "MCP_SERVER_URL",
     "http://k8s-mcp-server-kubernetes-mcp-server:8000/mcp",
@@ -824,6 +833,12 @@ async def websocket_chat(websocket: WebSocket):
                     "tool_calls": calls,
                 })
             except WebSocketDisconnect:
+                raise
+            except BaseExceptionGroup as exc:
+                # AnyIO/MCP may wrap a disconnect raised by the approval
+                # callback in nested ExceptionGroups during context cleanup.
+                if _contains_websocket_disconnect(exc):
+                    raise WebSocketDisconnect(code=1005) from None
                 raise
             except Exception as exc:
                 logger.exception("WebSocket agent turn failed")
