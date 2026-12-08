@@ -441,8 +441,25 @@ async def run_agent(
             groq_tools = _mcp_tools_to_groq(listed.tools)
 
             while True:
+                logger.info(
+                    "Requesting Groq completion (model=%s, messages=%s, tools=%s)",
+                    GROQ_MODEL, len(messages), len(groq_tools),
+                )
+                if progress_handler is not None:
+                    await progress_handler({
+                        "type": "agent_status",
+                        "status": "thinking",
+                        "message": "Analyzing the request and selecting the next action.",
+                    })
                 completion = await _create_completion_with_retry(messages, groq_tools)
                 assistant_message = completion.choices[0].message
+                tool_call_count = len(assistant_message.tool_calls or [])
+                logger.info(
+                    "Groq completion received (finish_reason=%s, tool_calls=%s, content_length=%s)",
+                    completion.choices[0].finish_reason,
+                    tool_call_count,
+                    len(assistant_message.content or ""),
+                )
                 messages.append(assistant_message.model_dump(exclude_none=True))
 
                 if not assistant_message.tool_calls:
@@ -467,7 +484,12 @@ async def run_agent(
                                     "endpoint to approve interactive tool execution."
                                 )
                             else:
+                                logger.info("Waiting for user approval for MCP tool %s", name)
                                 approved = await approval_handler(name, arguments)
+                                logger.info(
+                                    "User approval response received for MCP tool %s: %s",
+                                    name, "approved" if approved else "rejected",
+                                )
                                 approval_result = (
                                     "User approved the tool execution."
                                     if approved else "User rejected the tool execution."
