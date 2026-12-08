@@ -40,6 +40,24 @@ async def run(uri: str) -> None:
 
             while True:
                 raw_event = await websocket.recv()
+                if isinstance(raw_event, str) and raw_event.startswith("[Approval Required]"):
+                    print()
+                    print(raw_event)
+                    tool_line = next(
+                        (line for line in raw_event.splitlines() if line.startswith("[Tool] ")),
+                        "[Tool] unknown",
+                    )
+                    tool = tool_line.removeprefix("[Tool] ").strip()
+                    while True:
+                        decision = input("Your decision [y/n]: ").strip().lower()
+                        if decision in {"y", "yes"}:
+                            await websocket.send("y")
+                            break
+                        if decision in {"n", "no"}:
+                            await websocket.send("n")
+                            break
+                        print("Please enter y or n.")
+                    continue
                 try:
                     event = json.loads(raw_event)
                 except json.JSONDecodeError:
