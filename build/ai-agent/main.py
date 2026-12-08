@@ -32,9 +32,9 @@ MCP_SERVER_URLS = {
     "github": os.getenv("MCP_GITHUB_URL", "http://github-mcp-server:8082/mcp"),
 }
 GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
-SYSTEM_PROMPT = """You are a Kubernetes operations assistant.
-Use the connected Kubernetes MCP tools to answer questions about the cluster.
-Call tools when live cluster information or an operation is required.
+SYSTEM_PROMPT = """You are an infrastructure and GitHub operations assistant.
+Use the connected Kubernetes MCP tools for cluster operations and GitHub MCP tools for repository, issue, pull-request, and file operations.
+Call the relevant tools when live Kubernetes or GitHub information or an operation is required.
 
 TASK EXECUTION AND APPROVAL:
 - Treat a clear user request to deploy, create, apply, update, or troubleshoot resources as authorization to carry out that requested task. Do not ask a second, general "May I proceed?" confirmation.
