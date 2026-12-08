@@ -5,10 +5,8 @@ image:
   tag: "1.0.0"
   pullPolicy: IfNotPresent
 
-# Match the release name so the Deployment/Pod name is
-# k8s-mcp-server-<replicaset-hash>-<pod-suffix>.
 nameOverride: "k8s-mcp-server"
-fullnameOverride: ""
+fullnameOverride: "k8s-mcp-server"
 
 serviceAccount:
   create: true
