@@ -109,28 +109,16 @@ The MCP connection is opened for each message, while the conversation history is
 
 ## WebSocket step-by-step progress
 
-During `/ws/chat`, the agent streams progress messages as MCP tools execute. Each tool
-call produces a `step_started` event followed by either `step_completed` or `step_failed`.
-The result field contains a concise LLM-generated summary of the MCP tool result. The agent
-still uses the full tool result internally for its next reasoning step.
+During `/ws/chat`, the agent streams progress messages as MCP tools execute.
+Started events remain structured JSON. Completed and failed results are sent as
+readable plain-text messages:
 
-Example event:
-
-```json
-{
-  "type": "step_completed",
-  "tool": "list_namespaces",
-  "arguments": {},
-  "result": {
-    "result": [
-      {
-        "name": "default",
-        "status": "Active"
-      }
-    ]
-  }
-}
+```text
+[Action: 1, Status: completed, Result: "The cluster contains eight active namespaces."]
 ```
+
+The result is a concise LLM-generated summary of the MCP tool result. The agent
+still uses the full tool result internally for its next reasoning step.
 
 Progress is streamed for regular tool calls and internal calls such as namespace checks,
 pod-health checks, event/log diagnostics, and automatic Deployment readiness checks.
