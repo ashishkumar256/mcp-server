@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import timedelta
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -27,10 +27,10 @@ def _contains_websocket_disconnect(exc: BaseException) -> bool:
         return any(_contains_websocket_disconnect(child) for child in exc.exceptions)
     return False
 
-MCP_SERVER_URL = os.getenv(
-    "MCP_SERVER_URL",
-    "http://k8s-mcp-server-kubernetes-mcp-server:8000/mcp",
-)
+MCP_SERVER_URLS = {
+    "k8s": os.getenv("MCP_K8S_URL", "http://k8s-mcp-server:8001/mcp"),
+    "github": os.getenv("MCP_GITHUB_URL", "http://github-mcp-server:8082/mcp"),
+}
 GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 SYSTEM_PROMPT = """You are a Kubernetes operations assistant.
 Use the connected Kubernetes MCP tools to answer questions about the cluster.
@@ -490,6 +490,19 @@ def _deployments_from_manifest(arguments: dict[str, Any]) -> list[dict[str, str]
     return deployments
 
 
+class MultiMCPClientSession:
+    """Route tool calls to the MCP session that advertised each tool."""
+
+    def __init__(self, sessions_by_tool: dict[str, ClientSession]):
+        self.sessions_by_tool = sessions_by_tool
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]):
+        session = self.sessions_by_tool.get(name)
+        if session is None:
+            raise RuntimeError(f"No connected MCP server provides tool: {name}")
+        return await session.call_tool(name, arguments)
+
+
 async def run_agent(
     user_message: str,
     messages: list[dict[str, Any]] | None = None,
@@ -546,301 +559,319 @@ async def run_agent(
         raise ValueError("Conversation history must start with the system prompt")
     messages.append({"role": "user", "content": user_message})
 
-    async with streamablehttp_client(
-        MCP_SERVER_URL, timeout=240.0, sse_read_timeout=240.0
-    ) as (read_stream, write_stream, _):
-        async with ClientSession(
-            read_stream, write_stream, read_timeout_seconds=timedelta(seconds=240)
-        ) as session:
-            await session.initialize()
-            listed = await session.list_tools()
-            groq_tools = _mcp_tools_to_groq(listed.tools)
+    async with AsyncExitStack() as mcp_stack:
+        sessions_by_tool: dict[str, ClientSession] = {}
+        discovered_tools: list[Any] = []
 
-            while True:
-                logger.info(
-                    "Requesting Groq completion (model=%s, messages=%s, tools=%s)",
-                    GROQ_MODEL, len(messages), len(groq_tools),
-                )
-                completion = await _create_completion_with_retry(messages, groq_tools)
-                assistant_message = completion.choices[0].message
-                tool_call_count = len(assistant_message.tool_calls or [])
-                logger.info(
-                    "Groq completion received (finish_reason=%s, tool_calls=%s, content_length=%s)",
-                    completion.choices[0].finish_reason,
-                    tool_call_count,
-                    len(assistant_message.content or ""),
-                )
-                messages.append(assistant_message.model_dump(exclude_none=True))
+        for server_name, server_url in MCP_SERVER_URLS.items():
+            logger.info("Connecting to %s MCP server at %s", server_name, server_url)
+            read_stream, write_stream, _ = await mcp_stack.enter_async_context(
+                streamablehttp_client(server_url, timeout=240.0, sse_read_timeout=240.0)
+            )
+            mcp_session = await mcp_stack.enter_async_context(
+                ClientSession(read_stream, write_stream, read_timeout_seconds=timedelta(seconds=240))
+            )
+            await mcp_session.initialize()
+            listed = await mcp_session.list_tools()
+            for tool in listed.tools:
+                if tool.name in sessions_by_tool:
+                    raise RuntimeError(
+                        f"Duplicate MCP tool name '{tool.name}' from {server_name}; tool names must be unique."
+                    )
+                sessions_by_tool[tool.name] = mcp_session
+                discovered_tools.append(tool)
+            logger.info("Connected to %s MCP server; discovered %s tools", server_name, len(listed.tools))
 
-                if not assistant_message.tool_calls:
-                    return assistant_message.content or "The model returned an empty response.", tool_history
+        if not discovered_tools:
+            raise RuntimeError("No tools were discovered from the configured MCP servers.")
 
-                for tool_call in assistant_message.tool_calls:
-                    name = tool_call.function.name
-                    arguments: dict[str, Any] = {}
-                    history_result: Any = None
-                    readiness_history: list[dict[str, Any]] = []
-                    preflight_history: list[dict[str, Any]] = []
-                    try:
-                        arguments = json.loads(tool_call.function.arguments or "{}")
+        session = MultiMCPClientSession(sessions_by_tool)
+        groq_tools = _mcp_tools_to_groq(discovered_tools)
+        while True:
+            logger.info(
+                "Requesting Groq completion (model=%s, messages=%s, tools=%s)",
+                GROQ_MODEL, len(messages), len(groq_tools),
+            )
+            completion = await _create_completion_with_retry(messages, groq_tools)
+            assistant_message = completion.choices[0].message
+            tool_call_count = len(assistant_message.tool_calls or [])
+            logger.info(
+                "Groq completion received (finish_reason=%s, tool_calls=%s, content_length=%s)",
+                completion.choices[0].finish_reason,
+                tool_call_count,
+                len(assistant_message.content or ""),
+            )
+            messages.append(assistant_message.model_dump(exclude_none=True))
 
-                        # Start the step before asking for approval, so the user can
-                        # see which action is pending before deciding.
-                        approval_required = name not in AUTO_APPROVE_TOOLS
-                        approved_step = None
-                        if approval_required:
-                            approved_step = await emit_progress({
-                                "type": "step_started",
-                                "tool": name,
-                                "arguments": _approval_preview(name, arguments),
-                                "approval_prompt": True,
-                            })
+            if not assistant_message.tool_calls:
+                return assistant_message.content or "The model returned an empty response.", tool_history
 
-                        # Require explicit approval for every tool except passive diagnostics
-                        # and the automatic Deployment readiness check.
-                        if approval_required:
-                            if approval_handler is None:
-                                approved = False
-                                approval_result = (
-                                    "This tool requires user approval. Use the WebSocket "
-                                    "endpoint to approve interactive tool execution."
-                                )
-                            else:
-                                logger.info("Waiting for user approval for MCP tool %s", name)
-                                approved = await approval_handler(name, arguments, approved_step)
-                                logger.info(
-                                    "User approval response received for MCP tool %s: %s",
-                                    name, "approved" if approved else "rejected",
-                                )
-                                approval_result = (
-                                    "User approved the tool execution."
-                                    if approved else "User rejected the tool execution."
-                                )
+            for tool_call in assistant_message.tool_calls:
+                name = tool_call.function.name
+                arguments: dict[str, Any] = {}
+                history_result: Any = None
+                readiness_history: list[dict[str, Any]] = []
+                preflight_history: list[dict[str, Any]] = []
+                try:
+                    arguments = json.loads(tool_call.function.arguments or "{}")
 
-                            if not approved:
-                                result_text = approval_result
-                                history_result = {
-                                    "approved": False,
-                                    "reason": approval_result,
-                                }
-                                if progress_handler is not None:
-                                    await emit_progress({
-                                        "type": "step_failed",
-                                        "step": approved_step,
-                                        "tool": name,
-                                        "arguments": _approval_preview(name, arguments),
-                                        "result": history_result,
-                                    })
-                                tool_history.append({
+                    # Start the step before asking for approval, so the user can
+                    # see which action is pending before deciding.
+                    approval_required = name not in AUTO_APPROVE_TOOLS
+                    approved_step = None
+                    if approval_required:
+                        approved_step = await emit_progress({
+                            "type": "step_started",
+                            "tool": name,
+                            "arguments": _approval_preview(name, arguments),
+                            "approval_prompt": True,
+                        })
+
+                    # Require explicit approval for every tool except passive diagnostics
+                    # and the automatic Deployment readiness check.
+                    if approval_required:
+                        if approval_handler is None:
+                            approved = False
+                            approval_result = (
+                                "This tool requires user approval. Use the WebSocket "
+                                "endpoint to approve interactive tool execution."
+                            )
+                        else:
+                            logger.info("Waiting for user approval for MCP tool %s", name)
+                            approved = await approval_handler(name, arguments, approved_step)
+                            logger.info(
+                                "User approval response received for MCP tool %s: %s",
+                                name, "approved" if approved else "rejected",
+                            )
+                            approval_result = (
+                                "User approved the tool execution."
+                                if approved else "User rejected the tool execution."
+                            )
+
+                        if not approved:
+                            result_text = approval_result
+                            history_result = {
+                                "approved": False,
+                                "reason": approval_result,
+                            }
+                            if progress_handler is not None:
+                                await emit_progress({
+                                    "type": "step_failed",
+                                    "step": approved_step,
                                     "tool": name,
                                     "arguments": _approval_preview(name, arguments),
                                     "result": history_result,
                                 })
-                                messages.append({
-                                    "role": "tool",
-                                    "tool_call_id": tool_call.id,
-                                    "content": result_text,
-                                })
-                                continue
+                            tool_history.append({
+                                "tool": name,
+                                "arguments": _approval_preview(name, arguments),
+                                "result": history_result,
+                            })
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": tool_call.id,
+                                "content": result_text,
+                            })
+                            continue
 
-                        logger.info("Calling MCP tool %s", name)
+                    logger.info("Calling MCP tool %s", name)
 
-                        # Ensure target namespaces exist before applying namespaced resources.
-                        if name == "apply_manifest":
-                            for target_namespace in _namespaces_from_manifest(arguments):
-                                namespace_result = await _call_mcp_tool(session, "list_namespaces", {}, emit_progress)
-                                namespace_text = _tool_result_text(namespace_result)
-                                if getattr(namespace_result, "isError", False):
-                                    raise RuntimeError(
-                                        "Could not check existing namespaces: " + namespace_text
-                                    )
+                    # Ensure target namespaces exist before applying namespaced resources.
+                    if name == "apply_manifest":
+                        for target_namespace in _namespaces_from_manifest(arguments):
+                            namespace_result = await _call_mcp_tool(session, "list_namespaces", {}, emit_progress)
+                            namespace_text = _tool_result_text(namespace_result)
+                            if getattr(namespace_result, "isError", False):
+                                raise RuntimeError(
+                                    "Could not check existing namespaces: " + namespace_text
+                                )
+                            preflight_history.append({
+                                "tool": "list_namespaces",
+                                "arguments": {},
+                                "result": _json_value(namespace_text),
+                            })
+                            existing_namespaces = _namespace_names(namespace_text)
+                            if target_namespace not in existing_namespaces:
+                                namespace_manifest = yaml.safe_dump({
+                                    "apiVersion": "v1",
+                                    "kind": "Namespace",
+                                    "metadata": {"name": target_namespace},
+                                }, sort_keys=False)
+                                create_namespace = await _call_mcp_tool(
+                                    session,
+                                    "apply_manifest",
+                                    {"manifest": namespace_manifest, "namespace": "default"},
+                                    emit_progress,
+                                )
+                                namespace_text = _tool_result_text(create_namespace)
                                 preflight_history.append({
-                                    "tool": "list_namespaces",
-                                    "arguments": {},
-                                    "result": _json_value(namespace_text),
-                                })
-                                existing_namespaces = _namespace_names(namespace_text)
-                                if target_namespace not in existing_namespaces:
-                                    namespace_manifest = yaml.safe_dump({
-                                        "apiVersion": "v1",
-                                        "kind": "Namespace",
-                                        "metadata": {"name": target_namespace},
-                                    }, sort_keys=False)
-                                    create_namespace = await _call_mcp_tool(
-                                        session,
+                                    "tool": "apply_manifest",
+                                    "arguments": _public_tool_arguments(
                                         "apply_manifest",
                                         {"manifest": namespace_manifest, "namespace": "default"},
-                                        emit_progress,
+                                    ),
+                                    "result": _json_value(namespace_text),
+                                })
+                                if getattr(create_namespace, "isError", False):
+                                    raise RuntimeError(
+                                        f"Could not create namespace {target_namespace}: "
+                                        + namespace_text
                                     )
-                                    namespace_text = _tool_result_text(create_namespace)
-                                    preflight_history.append({
-                                        "tool": "apply_manifest",
-                                        "arguments": _public_tool_arguments(
-                                            "apply_manifest",
-                                            {"manifest": namespace_manifest, "namespace": "default"},
-                                        ),
-                                        "result": _json_value(namespace_text),
-                                    })
-                                    if getattr(create_namespace, "isError", False):
-                                        raise RuntimeError(
-                                            f"Could not create namespace {target_namespace}: "
-                                            + namespace_text
-                                        )
 
-                        skip_diagnostic = False
-                        if name in {"get_pod_logs", "get_pod_events"}:
-                            namespace = arguments["namespace"]
-                            pod_name = arguments["pod_name"]
-                            pod_status = await _pod_health(session, namespace, pod_name, emit_progress)
+                    skip_diagnostic = False
+                    if name in {"get_pod_logs", "get_pod_events"}:
+                        namespace = arguments["namespace"]
+                        pod_name = arguments["pod_name"]
+                        pod_status = await _pod_health(session, namespace, pod_name, emit_progress)
+                        pod_phase = pod_status.get("phase") if pod_status else None
+
+                        if _pod_is_container_creating(pod_status):
+                            logger.info(
+                                "Waiting for pod %s/%s while a container is ContainerCreating",
+                                namespace, pod_name,
+                            )
+                            pod_status = await _wait_until_not_container_creating(
+                                session, namespace, pod_name,
+                                progress_handler=emit_progress,
+                            )
                             pod_phase = pod_status.get("phase") if pod_status else None
 
-                            if _pod_is_container_creating(pod_status):
-                                logger.info(
-                                    "Waiting for pod %s/%s while a container is ContainerCreating",
-                                    namespace, pod_name,
-                                )
-                                pod_status = await _wait_until_not_container_creating(
-                                    session, namespace, pod_name,
-                                    progress_handler=emit_progress,
-                                )
-                                pod_phase = pod_status.get("phase") if pod_status else None
-
-                            if _pod_is_healthy(pod_status):
-                                skip_diagnostic = True
-                                result_text = (
-                                    f"Skipped diagnostics for {pod_name}: "
-                                    "the pod is Running and all containers are Ready."
-                                )
-                                history_result = {
-                                    "skipped": True,
-                                    "pod_phase": pod_phase,
-                                    "ready": True,
-                                }
-                            elif _pod_is_container_creating(pod_status):
-                                skip_diagnostic = True
-                                result_text = (
-                                    f"Diagnostics deferred for {pod_name}: "
-                                    "a container remained in ContainerCreating during the 180-second wait period."
-                                )
-                                history_result = {
-                                    "skipped": True,
-                                    "pod_phase": pod_phase,
-                                    "reason": "ContainerCreating timeout",
-                                }
-                            elif pod_phase is None:
-                                skip_diagnostic = True
-                                result_text = (
-                                    f"Could not find pod {pod_name} in namespace {namespace}; "
-                                    "diagnostics were not collected."
-                                )
-                                history_result = {"skipped": True, "pod_phase": None}
-                            else:
-                                # Events are the first diagnostic. Fetch logs only when
-                                # events do not expose an actionable failure clue.
-                                event_args = {
-                                    "namespace": namespace,
-                                    "pod_name": pod_name,
-                                }
-                                events = await _call_mcp_tool(session, "get_pod_events", event_args, emit_progress)
-                                events_text = _tool_result_text(events)
-                                events_value = _json_value(events_text)
-                                diagnostic_results = {"get_pod_events": events_value}
-                                if name != "get_pod_events":
-                                    preflight_history.append({
-                                        "tool": "get_pod_events",
-                                        "arguments": event_args,
-                                        "result": events_value,
-                                    })
-
-                                if not _events_have_actionable_clue(events_value):
-                                    logs_args = {
-                                        **event_args,
-                                        "tail_lines": 100,
-                                    }
-                                    logs = await _call_mcp_tool(session, "get_pod_logs", logs_args, emit_progress)
-                                    logs_text = _tool_result_text(logs)
-                                    logs_value = _json_value(logs_text)
-                                    diagnostic_results["get_pod_logs"] = logs_value
-                                    if name != "get_pod_logs":
-                                        preflight_history.append({
-                                            "tool": "get_pod_logs",
-                                            "arguments": logs_args,
-                                            "result": logs_value,
-                                        })
-                                else:
-                                    diagnostic_results["get_pod_logs"] = {
-                                        "skipped": True,
-                                        "reason": "Pod events already contain an actionable clue.",
-                                    }
-
-                                result_text = json.dumps(diagnostic_results, default=str)
-                                history_result = diagnostic_results
-
-                        if not skip_diagnostic and name not in {"get_pod_logs", "get_pod_events"}:
-                            result = await _call_mcp_tool(
-                                session, name, arguments, emit_progress,
-                                emit_started=not approval_required,
-                                step_number=approved_step,
+                        if _pod_is_healthy(pod_status):
+                            skip_diagnostic = True
+                            result_text = (
+                                f"Skipped diagnostics for {pod_name}: "
+                                "the pod is Running and all containers are Ready."
                             )
-                            result_text = _tool_result_text(result)
-                            history_result = _json_value(result_text)
-
-                        # Enforce rollout verification in the agent orchestration layer.
-                        # The LLM does not need to remember to request this follow-up tool.
-                        if name == "apply_manifest" and not getattr(result, "isError", False):
-                            for deployment in _deployments_from_manifest(arguments):
-                                readiness_args = {
-                                    **deployment,
-                                    "timeout_seconds": 180,
-                                    "poll_interval_seconds": 5,
-                                }
-                                try:
-                                    logger.info(
-                                        "Checking rollout for %s/%s",
-                                        deployment["namespace"],
-                                        deployment["deployment_name"],
-                                    )
-                                    readiness = await _call_mcp_tool(
-                                        session,
-                                        "wait_for_deployment_ready",
-                                        readiness_args,
-                                        emit_progress,
-                                    )
-                                    readiness_text = _tool_result_text(readiness)
-                                except Exception as readiness_exc:
-                                    logger.exception("Deployment readiness check failed")
-                                    readiness_text = (
-                                        "Readiness check failed: "
-                                        f"{type(readiness_exc).__name__}: {readiness_exc}"
-                                    )
-
-                                readiness_history.append({
-                                    "tool": "wait_for_deployment_ready",
-                                    "arguments": readiness_args,
-                                    "result": _json_value(readiness_text),
+                            history_result = {
+                                "skipped": True,
+                                "pod_phase": pod_phase,
+                                "ready": True,
+                            }
+                        elif _pod_is_container_creating(pod_status):
+                            skip_diagnostic = True
+                            result_text = (
+                                f"Diagnostics deferred for {pod_name}: "
+                                "a container remained in ContainerCreating during the 180-second wait period."
+                            )
+                            history_result = {
+                                "skipped": True,
+                                "pod_phase": pod_phase,
+                                "reason": "ContainerCreating timeout",
+                            }
+                        elif pod_phase is None:
+                            skip_diagnostic = True
+                            result_text = (
+                                f"Could not find pod {pod_name} in namespace {namespace}; "
+                                "diagnostics were not collected."
+                            )
+                            history_result = {"skipped": True, "pod_phase": None}
+                        else:
+                            # Events are the first diagnostic. Fetch logs only when
+                            # events do not expose an actionable failure clue.
+                            event_args = {
+                                "namespace": namespace,
+                                "pod_name": pod_name,
+                            }
+                            events = await _call_mcp_tool(session, "get_pod_events", event_args, emit_progress)
+                            events_text = _tool_result_text(events)
+                            events_value = _json_value(events_text)
+                            diagnostic_results = {"get_pod_events": events_value}
+                            if name != "get_pod_events":
+                                preflight_history.append({
+                                    "tool": "get_pod_events",
+                                    "arguments": event_args,
+                                    "result": events_value,
                                 })
-                                result_text += (
-                                    "\nAutomatic Deployment readiness check: "
-                                    + readiness_text
-                                )
-                    except WebSocketDisconnect:
-                        raise
-                    except Exception as exc:
-                        logger.exception("MCP tool call failed: %s", name)
-                        result_text = f"Tool execution failed: {type(exc).__name__}: {exc}"
 
-                    tool_history.extend(preflight_history)
-                    tool_history.append({
-                        "tool": name,
-                        "arguments": _public_tool_arguments(name, arguments),
-                        "result": history_result if history_result is not None else result_text[:4000],
-                    })
-                    tool_history.extend(readiness_history)
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "content": result_text[:12000],
-                    })
+                            if not _events_have_actionable_clue(events_value):
+                                logs_args = {
+                                    **event_args,
+                                    "tail_lines": 100,
+                                }
+                                logs = await _call_mcp_tool(session, "get_pod_logs", logs_args, emit_progress)
+                                logs_text = _tool_result_text(logs)
+                                logs_value = _json_value(logs_text)
+                                diagnostic_results["get_pod_logs"] = logs_value
+                                if name != "get_pod_logs":
+                                    preflight_history.append({
+                                        "tool": "get_pod_logs",
+                                        "arguments": logs_args,
+                                        "result": logs_value,
+                                    })
+                            else:
+                                diagnostic_results["get_pod_logs"] = {
+                                    "skipped": True,
+                                    "reason": "Pod events already contain an actionable clue.",
+                                }
+
+                            result_text = json.dumps(diagnostic_results, default=str)
+                            history_result = diagnostic_results
+
+                    if not skip_diagnostic and name not in {"get_pod_logs", "get_pod_events"}:
+                        result = await _call_mcp_tool(
+                            session, name, arguments, emit_progress,
+                            emit_started=not approval_required,
+                            step_number=approved_step,
+                        )
+                        result_text = _tool_result_text(result)
+                        history_result = _json_value(result_text)
+
+                    # Enforce rollout verification in the agent orchestration layer.
+                    # The LLM does not need to remember to request this follow-up tool.
+                    if name == "apply_manifest" and not getattr(result, "isError", False):
+                        for deployment in _deployments_from_manifest(arguments):
+                            readiness_args = {
+                                **deployment,
+                                "timeout_seconds": 180,
+                                "poll_interval_seconds": 5,
+                            }
+                            try:
+                                logger.info(
+                                    "Checking rollout for %s/%s",
+                                    deployment["namespace"],
+                                    deployment["deployment_name"],
+                                )
+                                readiness = await _call_mcp_tool(
+                                    session,
+                                    "wait_for_deployment_ready",
+                                    readiness_args,
+                                    emit_progress,
+                                )
+                                readiness_text = _tool_result_text(readiness)
+                            except Exception as readiness_exc:
+                                logger.exception("Deployment readiness check failed")
+                                readiness_text = (
+                                    "Readiness check failed: "
+                                    f"{type(readiness_exc).__name__}: {readiness_exc}"
+                                )
+
+                            readiness_history.append({
+                                "tool": "wait_for_deployment_ready",
+                                "arguments": readiness_args,
+                                "result": _json_value(readiness_text),
+                            })
+                            result_text += (
+                                "\nAutomatic Deployment readiness check: "
+                                + readiness_text
+                            )
+                except WebSocketDisconnect:
+                    raise
+                except Exception as exc:
+                    logger.exception("MCP tool call failed: %s", name)
+                    result_text = f"Tool execution failed: {type(exc).__name__}: {exc}"
+
+                tool_history.extend(preflight_history)
+                tool_history.append({
+                    "tool": name,
+                    "arguments": _public_tool_arguments(name, arguments),
+                    "result": history_result if history_result is not None else result_text[:4000],
+                })
+                tool_history.extend(readiness_history)
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tool_call.id,
+                    "content": result_text[:12000],
+                })
 
 
 
