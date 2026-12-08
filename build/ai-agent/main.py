@@ -496,6 +496,37 @@ async def run_agent(
         raise RuntimeError("GROQ_API_KEY is not configured")
 
     tool_history: list[dict[str, Any]] = []
+    current_step = 0
+    step_is_open = False
+
+    async def emit_progress(event: dict[str, Any]) -> None:
+        nonlocal current_step, step_is_open
+        if progress_handler is None:
+            return
+
+        event_type = event.get("type")
+        if event_type == "step_started":
+            current_step += 1
+            step_is_open = True
+            payload = {
+                "step": current_step,
+                "status": "started",
+                "tool": event.get("tool"),
+                "arguments": event.get("arguments", {}),
+            }
+        elif event_type in {"step_completed", "step_failed"}:
+            if not step_is_open:
+                current_step += 1
+            payload = {
+                "step": current_step,
+                "status": "completed" if event_type == "step_completed" else "failed",
+                "result": event.get("result"),
+            }
+            step_is_open = False
+        else:
+            payload = event
+
+        await progress_handler(payload)
     if messages is None:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     elif not messages or messages[0].get("role") != "system":
@@ -568,7 +599,7 @@ async def run_agent(
                                     "reason": approval_result,
                                 }
                                 if progress_handler is not None:
-                                    await progress_handler({
+                                    await emit_progress({
                                         "type": "step_failed",
                                         "tool": name,
                                         "arguments": _approval_preview(name, arguments),
@@ -591,7 +622,7 @@ async def run_agent(
                         # Ensure target namespaces exist before applying namespaced resources.
                         if name == "apply_manifest":
                             for target_namespace in _namespaces_from_manifest(arguments):
-                                namespace_result = await _call_mcp_tool(session, "list_namespaces", {}, progress_handler)
+                                namespace_result = await _call_mcp_tool(session, "list_namespaces", {}, emit_progress)
                                 namespace_text = _tool_result_text(namespace_result)
                                 if getattr(namespace_result, "isError", False):
                                     raise RuntimeError(
@@ -634,7 +665,7 @@ async def run_agent(
                         if name in {"get_pod_logs", "get_pod_events"}:
                             namespace = arguments["namespace"]
                             pod_name = arguments["pod_name"]
-                            pod_status = await _pod_health(session, namespace, pod_name, progress_handler)
+                            pod_status = await _pod_health(session, namespace, pod_name, emit_progress)
                             pod_phase = pod_status.get("phase") if pod_status else None
 
                             if _pod_is_container_creating(pod_status):
@@ -644,7 +675,7 @@ async def run_agent(
                                 )
                                 pod_status = await _wait_until_not_container_creating(
                                     session, namespace, pod_name,
-                                    progress_handler=progress_handler,
+                                    progress_handler=emit_progress,
                                 )
                                 pod_phase = pod_status.get("phase") if pod_status else None
 
@@ -684,7 +715,7 @@ async def run_agent(
                                     "namespace": namespace,
                                     "pod_name": pod_name,
                                 }
-                                events = await _call_mcp_tool(session, "get_pod_events", event_args, progress_handler)
+                                events = await _call_mcp_tool(session, "get_pod_events", event_args, emit_progress)
                                 events_text = _tool_result_text(events)
                                 events_value = _json_value(events_text)
                                 diagnostic_results = {"get_pod_events": events_value}
@@ -700,7 +731,7 @@ async def run_agent(
                                         **event_args,
                                         "tail_lines": 100,
                                     }
-                                    logs = await _call_mcp_tool(session, "get_pod_logs", logs_args, progress_handler)
+                                    logs = await _call_mcp_tool(session, "get_pod_logs", logs_args, emit_progress)
                                     logs_text = _tool_result_text(logs)
                                     logs_value = _json_value(logs_text)
                                     diagnostic_results["get_pod_logs"] = logs_value
@@ -720,7 +751,7 @@ async def run_agent(
                                 history_result = diagnostic_results
 
                         if not skip_diagnostic and name not in {"get_pod_logs", "get_pod_events"}:
-                            result = await _call_mcp_tool(session, name, arguments, progress_handler)
+                            result = await _call_mcp_tool(session, name, arguments, emit_progress)
                             result_text = _tool_result_text(result)
                             history_result = _json_value(result_text)
 
