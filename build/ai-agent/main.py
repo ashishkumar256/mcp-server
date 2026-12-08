@@ -343,9 +343,10 @@ async def _call_mcp_tool(
     name: str,
     arguments: dict[str, Any],
     progress_handler: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    emit_started: bool = True,
 ) -> Any:
-    """Call an MCP tool and stream its raw result to the WebSocket client."""
-    if progress_handler is not None:
+    """Call an MCP tool and stream its result to the WebSocket client."""
+    if progress_handler is not None and emit_started:
         await progress_handler({
             "type": "step_started",
             "tool": name,
@@ -571,9 +572,19 @@ async def run_agent(
                     try:
                         arguments = json.loads(tool_call.function.arguments or "{}")
 
+                        # Start the step before asking for approval, so the user can
+                        # see which action is pending before deciding.
+                        approval_required = name not in AUTO_APPROVE_TOOLS
+                        if approval_required:
+                            await emit_progress({
+                                "type": "step_started",
+                                "tool": name,
+                                "arguments": _approval_preview(name, arguments),
+                            })
+
                         # Require explicit approval for every tool except passive diagnostics
                         # and the automatic Deployment readiness check.
-                        if name not in AUTO_APPROVE_TOOLS:
+                        if approval_required:
                             if approval_handler is None:
                                 approved = False
                                 approval_result = (
@@ -751,7 +762,10 @@ async def run_agent(
                                 history_result = diagnostic_results
 
                         if not skip_diagnostic and name not in {"get_pod_logs", "get_pod_events"}:
-                            result = await _call_mcp_tool(session, name, arguments, emit_progress)
+                            result = await _call_mcp_tool(
+                                session, name, arguments, emit_progress,
+                                emit_started=not approval_required,
+                            )
                             result_text = _tool_result_text(result)
                             history_result = _json_value(result_text)
 
@@ -889,8 +903,24 @@ async def websocket_chat(websocket: WebSocket):
                 ) -> bool:
                     approval_id = uuid4().hex
                     logger.info("Sending approval prompt for %s", tool_name)
+                    safe_arguments = _approval_preview(tool_name, tool_arguments)
+                    action_descriptions = {
+                        "list_namespaces": "Read the names and status of cluster namespaces.",
+                        "list_pods": "Read pod status and readiness in the requested namespace.",
+                        "list_storage_classes": "Read the StorageClasses available in the cluster.",
+                        "get_pod_events": "Read events associated with the requested pod.",
+                        "get_pod_logs": "Read recent logs from the requested pod.",
+                        "apply_manifest": "Create or update the Kubernetes resources described by the requested configuration.",
+                        "wait_for_deployment_ready": "Wait for the requested Deployment to become ready.",
+                    }
                     await websocket.send_text("[Approval Required]")
                     await websocket.send_text(f"[Tool] {tool_name}")
+                    await websocket.send_text(
+                        f"[Action] {action_descriptions.get(tool_name, 'Execute this Kubernetes operation.')}"
+                    )
+                    await websocket.send_text(
+                        "[Arguments] " + json.dumps(safe_arguments, ensure_ascii=False)
+                    )
                     await websocket.send_text("Approve this action? [y/n]:")
                     logger.info("Approval prompt sent for %s", tool_name)
 
