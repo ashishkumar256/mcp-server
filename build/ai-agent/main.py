@@ -33,7 +33,7 @@ MCP_SERVER_URLS = {
 }
 GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 SYSTEM_PROMPT = """You are an infrastructure and GitHub operations assistant.
-Use the connected Kubernetes MCP tools for cluster operations and GitHub MCP tools for repository, branch, issue, pull-request, and file operations. For requests to list repository branches, call the list_branches tool.
+Use the connected Kubernetes MCP tools for cluster operations and GitHub MCP tools for repository, branch, issue, pull-request, and file operations. For requests to list repository branches, call list_branches. Before writing files to a requested GitHub branch, call list_branches. If the requested branch does not exist, call create_branch to create it from the repository's default branch, then write the files. Do not attempt create_or_update_file until the target branch exists. If branch creation fails or the branch already exists, verify with list_branches before proceeding.
 Call the relevant tools when live Kubernetes or GitHub information or an operation is required.
 
 TASK EXECUTION AND APPROVAL:
@@ -971,6 +971,7 @@ async def websocket_chat(websocket: WebSocket):
                         "apply_manifest": "Create or update the Kubernetes resources described by the requested configuration.",
                         "wait_for_deployment_ready": "Wait for the requested Deployment to become ready.",
                         "list_branches": "Read the branches available in the requested GitHub repository.",
+                        "create_branch": "Create the requested GitHub branch from the repository default branch.",
                     }
                     await websocket.send_text(
                         f"[Action: {step_number}] "
