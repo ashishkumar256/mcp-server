@@ -41,6 +41,8 @@ TASK EXECUTION AND APPROVAL:
 - The application itself will request approval immediately before each tool execution that requires it. Wait for that approval mechanism; do not ask the user for approval in a normal assistant response.
 - After a discovery tool succeeds (for example, finding the default StorageClass), continue with the next necessary step in the user's requested task. Do not stop and return a plan when the user has already asked you to perform the task.
 - Execute the task step by step. After each tool result, inspect it and decide the next required action. Continue until the requested outcome is achieved, an unrecoverable issue occurs, or user input is genuinely required.
+- Enforce Kubernetes resource dependency order. For a workload that needs a Secret, Service, and StatefulSet, create/apply them in this order: Secret, then Service, then StatefulSet. Apply prerequisite resources first and wait for each apply operation to succeed before applying dependent resources.
+- When multiple Kubernetes resources are included in one apply_manifest call, the application will sort them into dependency order before requesting approval and applying them. Do not split a related resource set into separate apply calls unless necessary.
 - If a tool is rejected, do not attempt to repeat the same operation or bypass approval.
 - The application requires user approval before executing tools, except wait_for_deployment_ready, get_pod_events, and get_pod_logs.
 - Never change requested resource names, namespaces, replica counts, or configuration to work around an error. Troubleshoot the original resource. Do not create alternative resources unless the user explicitly asks.
@@ -492,6 +494,41 @@ def _namespace_names(value: Any) -> set[str]:
     }
 
 
+def _order_manifest_documents(manifest: str) -> str:
+    """Stable-sort resources so prerequisites are applied before workloads."""
+    priority = {
+        "Namespace": 0,
+        "StorageClass": 5,
+        "PersistentVolume": 8,
+        "Secret": 10,
+        "ConfigMap": 10,
+        "ServiceAccount": 10,
+        "Role": 12,
+        "ClusterRole": 12,
+        "RoleBinding": 13,
+        "ClusterRoleBinding": 13,
+        "Service": 20,
+        "PersistentVolumeClaim": 25,
+        "StatefulSet": 30,
+        "Deployment": 30,
+        "DaemonSet": 30,
+        "Job": 30,
+        "CronJob": 30,
+    }
+    documents = [
+        document for document in yaml.safe_load_all(manifest)
+        if isinstance(document, dict)
+    ]
+    ordered = sorted(
+        enumerate(documents),
+        key=lambda item: (priority.get(item[1].get("kind"), 15), item[0]),
+    )
+    return "\\n---\\n".join(
+        yaml.safe_dump(document, sort_keys=False).rstrip()
+        for _, document in ordered
+    )
+
+
 def _deployments_from_manifest(arguments: dict[str, Any]) -> list[dict[str, str]]:
     manifest = arguments.get("manifest", "")
     default_namespace = arguments.get("namespace", "default")
@@ -636,6 +673,11 @@ async def run_agent(
                 approved_step: int | None = None
                 try:
                     arguments = json.loads(tool_call.function.arguments or "{}")
+                    if name == "apply_manifest":
+                        # Sort multi-resource applies before showing the approval preview.
+                        arguments["manifest"] = _order_manifest_documents(
+                            arguments.get("manifest", "")
+                        )
 
                     # Start the step before asking for approval, so the user can
                     # see which action is pending before deciding.
@@ -1085,13 +1127,10 @@ async def websocket_chat(websocket: WebSocket):
                     request_tool_approval,
                     send_progress,
                 )
-                # Send the final assistant answer after all tool actions finish.
-                # Keep this as a normal response payload, not a progress event.
-                await websocket.send_json({
-                    "response": answer,
-                    "model": GROQ_MODEL,
-                    "tool_calls": tool_calls,
-                })
+                # Keep the final WebSocket message short and consistent.
+                await websocket.send_text(
+                    "[Final: All Request(s) have been executed.]"
+                )
             except WebSocketDisconnect:
                 raise
             except BaseExceptionGroup as exc:
