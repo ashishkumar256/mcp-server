@@ -925,7 +925,18 @@ async def websocket_chat(websocket: WebSocket):
 
     try:
         while True:
-            payload = await websocket.receive_json()
+            raw_payload = await websocket.receive_text()
+            if not raw_payload.strip():
+                # Ignore empty frames/lines, such as an extra Enter in websocat.
+                continue
+            try:
+                payload = json.loads(raw_payload)
+            except json.JSONDecodeError:
+                await websocket.send_json({
+                    "error": 'Invalid JSON. Send an object containing a "message" field.'
+                })
+                continue
+
             if not isinstance(payload, dict):
                 await websocket.send_json({
                     "error": 'Send a JSON object containing a "message" field.'
@@ -959,6 +970,7 @@ async def websocket_chat(websocket: WebSocket):
                         "get_pod_logs": "Read recent logs from the requested pod.",
                         "apply_manifest": "Create or update the Kubernetes resources described by the requested configuration.",
                         "wait_for_deployment_ready": "Wait for the requested Deployment to become ready.",
+                        "list_branches": "Read the branches available in the requested GitHub repository.",
                     }
                     await websocket.send_text(
                         f"[Action: {step_number}] "
