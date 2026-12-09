@@ -700,7 +700,9 @@ async def run_agent(
                     # Ensure target namespaces exist before applying namespaced resources.
                     if name == "apply_manifest":
                         for target_namespace in _namespaces_from_manifest(arguments):
-                            # Internal preflight: keep it inside the parent apply action so\n                            # its progress cannot appear as a later step before the parent completes.\n                            namespace_result = await _call_mcp_tool(session, "list_namespaces", {}, None)
+                            # Keep internal namespace checks inside the parent apply action.
+                            # Do not emit a separate progress step for this preflight call.
+                            namespace_result = await _call_mcp_tool(session, "list_namespaces", {}, None)
                             namespace_text = _tool_result_text(namespace_result)
                             if getattr(namespace_result, "isError", False):
                                 raise RuntimeError(
