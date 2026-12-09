@@ -698,7 +698,7 @@ async def run_agent(
                     # Ensure target namespaces exist before applying namespaced resources.
                     if name == "apply_manifest":
                         for target_namespace in _namespaces_from_manifest(arguments):
-                            namespace_result = await _call_mcp_tool(session, "list_namespaces", {}, emit_progress)
+                            # Internal preflight: keep it inside the parent apply action so\n                            # its progress cannot appear as a later step before the parent completes.\n                            namespace_result = await _call_mcp_tool(session, "list_namespaces", {}, None)
                             namespace_text = _tool_result_text(namespace_result)
                             if getattr(namespace_result, "isError", False):
                                 raise RuntimeError(
@@ -720,7 +720,7 @@ async def run_agent(
                                     session,
                                     "apply_manifest",
                                     {"manifest": namespace_manifest, "namespace": "default"},
-                                    emit_progress,
+                                    None,
                                 )
                                 namespace_text = _tool_result_text(create_namespace)
                                 preflight_history.append({
@@ -1053,8 +1053,7 @@ async def websocket_chat(websocket: WebSocket):
                         )
                         await websocket.send_text(
                             f"[Action: {event.get('step')}, "
-                            f"Status: started, Tool: {event.get('tool')}, "
-                            f"Arguments: {arguments}]"
+                            f"Tool: {event.get('tool')}, Arguments: {arguments}]"
                         )
                     elif status in {"completed", "failed"}:
                         result = json.dumps(
