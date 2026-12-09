@@ -523,7 +523,7 @@ def _order_manifest_documents(manifest: str) -> str:
         enumerate(documents),
         key=lambda item: (priority.get(item[1].get("kind"), 15), item[0]),
     )
-    return "\\n---\\n".join(
+    return "\n---\n".join(
         yaml.safe_dump(document, sort_keys=False).rstrip()
         for _, document in ordered
     )
