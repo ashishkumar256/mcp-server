@@ -534,6 +534,7 @@ async def run_agent(
     tool_history: list[dict[str, Any]] = []
     current_step = 0
     step_is_open = False
+    terminal_steps: set[int] = set()
 
     async def emit_progress(event: dict[str, Any]) -> int | None:
         nonlocal current_step, step_is_open
@@ -563,6 +564,7 @@ async def run_agent(
                 "status": "completed" if event_type == "step_completed" else "failed",
                 "result": event.get("result"),
             }
+            terminal_steps.add(step_number)
             step_is_open = False
         else:
             payload = event
@@ -631,13 +633,13 @@ async def run_agent(
                 history_result: Any = None
                 readiness_history: list[dict[str, Any]] = []
                 preflight_history: list[dict[str, Any]] = []
+                approved_step: int | None = None
                 try:
                     arguments = json.loads(tool_call.function.arguments or "{}")
 
                     # Start the step before asking for approval, so the user can
                     # see which action is pending before deciding.
                     approval_required = name not in AUTO_APPROVE_TOOLS
-                    approved_step = None
                     if approval_required:
                         approved_step = await emit_progress({
                             "type": "step_started",
@@ -878,6 +880,14 @@ async def run_agent(
                 except Exception as exc:
                     logger.exception("MCP tool call failed: %s", name)
                     result_text = f"Tool execution failed: {type(exc).__name__}: {exc}"
+                    if approved_step is not None and approved_step not in terminal_steps:
+                        await emit_progress({
+                            "type": "step_failed",
+                            "step": approved_step,
+                            "tool": name,
+                            "arguments": _approval_preview(name, arguments),
+                            "result": result_text,
+                        })
 
                 tool_history.extend(preflight_history)
                 tool_history.append({
@@ -1067,12 +1077,19 @@ async def websocket_chat(websocket: WebSocket):
                     else:
                         await websocket.send_json(event)
 
-                await run_agent(
+                answer, tool_calls = await run_agent(
                     user_message,
                     messages,
                     request_tool_approval,
                     send_progress,
                 )
+                # Send the final assistant answer after all tool actions finish.
+                # Keep this as a normal response payload, not a progress event.
+                await websocket.send_json({
+                    "response": answer,
+                    "model": GROQ_MODEL,
+                    "tool_calls": tool_calls,
+                })
             except WebSocketDisconnect:
                 raise
             except BaseExceptionGroup as exc:
