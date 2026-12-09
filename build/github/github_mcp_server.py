@@ -71,6 +71,25 @@ async def list_repositories(per_page: int = 30, page: int = 1, visibility: str =
 
 
 @mcp.tool()
+async def list_branches(
+    owner: str, repo: str, per_page: int = 100, page: int = 1
+) -> list[dict]:
+    """List branches in a GitHub repository, including each branch's latest commit SHA."""
+    data = await github_request(
+        "GET", f"/repos/{owner}/{repo}/branches",
+        params={"per_page": min(max(per_page, 1), 100), "page": max(page, 1)},
+    )
+    return [
+        {
+            "name": item["name"],
+            "protected": item["protected"],
+            "commit_sha": item["commit"]["sha"],
+        }
+        for item in data
+    ]
+
+
+@mcp.tool()
 async def get_repository(owner: str, repo: str) -> dict:
     """Get details for a repository by owner and repository name."""
     data = await github_request("GET", f"/repos/{owner}/{repo}")
