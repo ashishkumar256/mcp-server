@@ -33,7 +33,7 @@ MCP_SERVER_URLS = {
 }
 GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 SYSTEM_PROMPT = """You are an infrastructure and GitHub operations assistant.
-Use the connected Kubernetes MCP tools for cluster operations and GitHub MCP tools for repository, issue, pull-request, and file operations.
+Use the connected Kubernetes MCP tools for cluster operations and GitHub MCP tools for repository, branch, issue, pull-request, and file operations. For requests to list repository branches, call the list_branches tool.
 Call the relevant tools when live Kubernetes or GitHub information or an operation is required.
 
 TASK EXECUTION AND APPROVAL:
@@ -974,7 +974,7 @@ async def websocket_chat(websocket: WebSocket):
                     }
                     await websocket.send_text(
                         f"[Action: {step_number}] "
-                        f"{action_descriptions.get(tool_name, 'Execute this Kubernetes operation.')}"
+                        f"{action_descriptions.get(tool_name, 'Execute the requested GitHub or Kubernetes operation.')}"
                     )
                     await websocket.send_text(
                         "[Tool: " + tool_name + ", Arguments: "
