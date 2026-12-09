@@ -259,25 +259,44 @@ def _namespaces_from_manifest(arguments: dict[str, Any]) -> list[str]:
 
 
 def _public_tool_arguments(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Hide manifest content from the API response while retaining a readable summary."""
-    if name != "apply_manifest":
-        return arguments
+    """Return concise, safe tool arguments without exposing manifests or file contents."""
+    if name == "apply_manifest":
+        resources = []
+        try:
+            for document in yaml.safe_load_all(arguments.get("manifest", "")):
+                if not isinstance(document, dict):
+                    continue
+                metadata = document.get("metadata") or {}
+                resources.append({
+                    "kind": document.get("kind", "Resource"),
+                    "name": metadata.get("name", "unknown"),
+                    "namespace": metadata.get("namespace") or arguments.get("namespace", "default"),
+                })
+        except yaml.YAMLError:
+            resources.append({"kind": "Resource", "name": "details unavailable"})
+        return {"resources": resources}
 
-    resources = []
-    try:
-        for document in yaml.safe_load_all(arguments.get("manifest", "")):
-            if not isinstance(document, dict):
-                continue
-            metadata = document.get("metadata") or {}
-            resources.append({
-                "kind": document.get("kind", "Resource"),
-                "name": metadata.get("name", "unknown"),
-                "namespace": metadata.get("namespace") or arguments.get("namespace", "default"),
-            })
-    except yaml.YAMLError:
-        resources.append({"kind": "Resource", "name": "details unavailable"})
+    if name == "create_or_update_file":
+        file_path = str(arguments.get("path", ""))
+        directory, _, filename = file_path.rpartition("/")
+        return {
+            "owner": arguments.get("owner"),
+            "repo": arguments.get("repo"),
+            "branch": arguments.get("branch") or "default branch",
+            "path": f"{directory}/" if directory else "./",
+            "files": [filename] if filename else [],
+            "message": arguments.get("message", ""),
+        }
 
-    return {"resources": resources}
+    if name == "get_file_contents":
+        return {
+            "owner": arguments.get("owner"),
+            "repo": arguments.get("repo"),
+            "ref": arguments.get("ref") or "default branch",
+            "path": arguments.get("path"),
+        }
+
+    return arguments
 
 
 AUTO_APPROVE_TOOLS = {
@@ -1027,7 +1046,17 @@ async def websocket_chat(websocket: WebSocket):
 
                 async def send_progress(event: dict[str, Any]) -> None:
                     status = event.get("status")
-                    if status in {"completed", "failed"}:
+                    if status == "started":
+                        arguments = json.dumps(
+                            event.get("arguments", {}),
+                            ensure_ascii=False,
+                        )
+                        await websocket.send_text(
+                            f"[Action: {event.get('step')}, "
+                            f"Status: started, Tool: {event.get('tool')}, "
+                            f"Arguments: {arguments}]"
+                        )
+                    elif status in {"completed", "failed"}:
                         result = json.dumps(
                             event.get("result", ""),
                             ensure_ascii=False,
