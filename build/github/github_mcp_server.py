@@ -1,6 +1,7 @@
 import base64
 import os
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -87,6 +88,53 @@ async def list_branches(
         }
         for item in data
     ]
+
+
+@mcp.tool()
+async def create_branch(
+    owner: str, repo: str, branch: str, source_branch: str = ""
+) -> dict:
+    """Create a repository branch from a source branch, defaulting to the repository's default branch."""
+    if not branch or branch == source_branch:
+        return {"error": "A new branch name different from the source branch is required."}
+
+    repository = await github_request("GET", f"/repos/{owner}/{repo}")
+    default_branch = repository["default_branch"]
+    source = source_branch or default_branch
+
+    try:
+        source_ref = await github_request(
+            "GET",
+            f"/repos/{owner}/{repo}/git/ref/heads/{quote(source, safe='')}",
+        )
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            return {"error": f"Source branch '{source}' does not exist; no branch was created."}
+        raise
+
+    source_sha = source_ref["object"]["sha"]
+    try:
+        created = await github_request(
+            "POST",
+            f"/repos/{owner}/{repo}/git/refs",
+            json={"ref": f"refs/heads/{branch}", "sha": source_sha},
+        )
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 422:
+            return {
+                "created": False,
+                "branch": branch,
+                "source_branch": source,
+                "message": "The branch may already exist or the branch name is invalid. Check list_branches before continuing.",
+            }
+        raise
+
+    return {
+        "created": True,
+        "branch": created["ref"].removeprefix("refs/heads/"),
+        "source_branch": source,
+        "source_commit": source_sha,
+    }
 
 
 @mcp.tool()
